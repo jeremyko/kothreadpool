@@ -31,3 +31,8 @@ if(KOTHREADPOOL_BUILD_TESTS)
   add_subdirectory(test)
 endif()
 
+option(KOTHREADPOOL_BUILD_BENCHMARKS "Build benchmarks (downloads nanobench)" OFF)
+if(KOTHREADPOOL_BUILD_BENCHMARKS)
+  add_subdirectory(benchmark)
+endif()
+
