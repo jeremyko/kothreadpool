@@ -11,9 +11,14 @@ FIFO queue, and each idle worker takes the next one.
 
 - **Header only** : just include `include/KoThreadPool.hpp`. No dependencies other than the
   C++ standard library.
-- **C++11 or later**
-- **Any callable** : lambdas, free functions and member functions (call them from a lambda).
-  A task takes no arguments, so capture what it needs. Captured values must be copyable.
+- **C++17 or later**
+- **Any callable** : pass a function and its arguments directly, or use a lambda.
+    - free function : `tpool.AssignTask(func, 1, 2);`
+    - member function : `tpool.AssignTask(&MyClass::Work, &obj, 1, 2);`
+    - lambda : `tpool.AssignTask([&obj, n]{ obj.Work(n); });`
+
+  Arguments are copied or moved, like `std::thread`. Use `std::ref()` to pass a reference.
+  Use a lambda for overloaded functions.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
   including tasks assigned by running tasks. No task count is needed.
 - **Two ways to stop** : `Terminate()` runs all remaining tasks first, `Terminate(true)`
@@ -40,9 +45,9 @@ tpool.InitThreadPool();
 //tpool.InitThreadPool(4); //explicit thread worker count 
 
 //assign your work.
-tpool.AssignTask([&myclass]{ myclass.MyThreadWork1(); });
-tpool.AssignTask([&myclass]{ myclass.MyThreadWork2(1,1,1); });
-tpool.AssignTask(MyThreadWork);
+tpool.AssignTask(MyThreadWork);                              //free function
+tpool.AssignTask(&MyClass::MyThreadWork2, &myclass,1,1,1);   //member function with arguments
+tpool.AssignTask([&myclass]{ myclass.MyThreadWork1(); });    //lambda
 
 //wait until all assigned works are done.
 //or you can call "Terminate(true)" here to exit program. 
@@ -112,4 +117,6 @@ a task count.
 5. The unused `CondVar` class and `ENUM_COND_VAR_RSLT` have been removed. If you used them
    directly, use `std::condition_variable` instead.
 
-6. CMake 3.10 or later is required to build the sample.
+6. C++17 or later is required. Previous versions supported C++11.
+
+7. CMake 3.10 or later is required to build the sample.

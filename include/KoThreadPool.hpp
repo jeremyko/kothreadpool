@@ -27,10 +27,13 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -104,6 +107,25 @@ public:
     void AssignTask(std::function<void()>& func) { EnqueueTask(func); }
     void AssignTask(const std::function<void()>& func) { EnqueueTask(func); }
     void AssignTask(std::function<void()>&& func) { EnqueueTask(std::move(func)); }
+
+    // For callables that cannot be copied, e.g. a lambda that captures a std::unique_ptr.
+    template <typename Func, typename = std::enable_if_t<
+                  !std::is_lvalue_reference_v<Func> &&
+                  !std::is_copy_constructible_v<Func>>>
+    void AssignTask(Func&& func) {
+        EnqueueTask([shared = std::make_shared<Func>(std::move(func))] { (*shared)(); });
+    }
+
+    // AssignTask(func, arg1, arg2, ...) : like std::thread, arguments are copied (or moved).
+    // Use std::ref() to pass a reference. For a member function, pass the object pointer first.
+    template <typename Func, typename Arg, typename... Args>
+    void AssignTask(Func&& func, Arg&& arg, Args&&... args) {
+        AssignTask([func = std::decay_t<Func>(std::forward<Func>(func)),
+                    params = std::make_tuple(std::forward<Arg>(arg),
+                                             std::forward<Args>(args)...)]() mutable {
+            std::apply(std::move(func), std::move(params));
+        });
+    }
 
     void Terminate(bool terminate_immediately = false) {
         {
