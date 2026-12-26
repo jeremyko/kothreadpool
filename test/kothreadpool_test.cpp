@@ -1,0 +1,632 @@
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "KoThreadPool.hpp"
+
+namespace {
+
+// Keeps tasks blocked until Open() is called, so that tests do not depend on timing.
+class Gate
+{
+public:
+    void Open() { promise_.set_value(); }
+    void Wait() const { future_.wait(); }
+
+private:
+    std::promise<void> promise_;
+    std::shared_future<void> future_{promise_.get_future()};
+};
+
+// Returns after another thread has called Terminate(). Tasks assigned here are no-ops.
+void WaitUntilStopping(KoThreadPool& pool) {
+    for (;;) {
+        try {
+            pool.AssignTask([] {});
+        } catch (const std::logic_error&) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+std::string ExceptionMessage(const std::exception_ptr& exception) {
+    if (!exception) {
+        return "";
+    }
+    try {
+        std::rethrow_exception(exception);
+    } catch (const std::exception& e) {
+        return e.what();
+    } catch (...) {
+        return "unknown";
+    }
+}
+
+std::atomic<int> g_sum{0};
+
+void AddTen() { g_sum += 10; }
+void AddLength(const std::string& text, int times) {
+    g_sum += static_cast<int>(text.size()) * times;
+}
+int AddAndReturn(int value) {
+    g_sum += value;
+    return value;
+}
+void AddPointee(std::unique_ptr<int> value) { g_sum += *value; }
+void SetSeven(int& value) { value = 7; }
+void Overloaded(int value) { g_sum += value; }
+void Overloaded(const std::string&) { g_sum += 1000; }
+
+class MyClass
+{
+public:
+    void Work() { sum_ += 1; }
+    void WorkWithArgs(int a, int b, int c) { sum_ += a + b + c; }
+    void ConstWork(int a) const { sum_ += a; }
+    int Sum() const { return sum_; }
+
+private:
+    mutable std::atomic<int> sum_{0};
+};
+
+class AssignTaskTest : public ::testing::Test
+{
+protected:
+    void SetUp() override {
+        g_sum = 0;
+        ASSERT_TRUE(pool_.InitThreadPool(4));
+    }
+
+    KoThreadPool pool_;
+};
+
+} // namespace
+
+///////////////////////////////////////////////////////////////////////////////
+// Basic usage : ways to assign a task
+
+TEST_F(AssignTaskTest, FreeFunction) {
+    pool_.AssignTask(AddTen);
+    pool_.AssignTask(&AddTen);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 20);
+}
+
+TEST_F(AssignTaskTest, FreeFunctionWithArguments) {
+    pool_.AssignTask(AddLength, "abc", 2);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 6);
+}
+
+TEST_F(AssignTaskTest, MemberFunction) {
+    MyClass object;
+    pool_.AssignTask(&MyClass::Work, &object);
+    pool_.AssignTask(&MyClass::WorkWithArgs, &object, 1, 2, 3);
+    pool_.AssignTask(&MyClass::ConstWork, &object, 10);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(object.Sum(), 17);
+}
+
+TEST_F(AssignTaskTest, MemberFunctionWithSharedPtr) {
+    auto object = std::make_shared<MyClass>();
+    pool_.AssignTask(&MyClass::WorkWithArgs, object, 1, 2, 3);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(object->Sum(), 6);
+}
+
+TEST_F(AssignTaskTest, Lambda) {
+    int result = 0;
+    pool_.AssignTask([&result] { result = 5; });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(result, 5);
+}
+
+TEST_F(AssignTaskTest, LambdaWithArguments) {
+    pool_.AssignTask([](int a, int b) { g_sum += a * b; }, 3, 4);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 12);
+}
+
+TEST_F(AssignTaskTest, StdFunction) {
+    std::function<void()> func = [] { ++g_sum; };
+    const std::function<void()> const_func = func;
+    pool_.AssignTask(func);
+    pool_.AssignTask(const_func);
+    pool_.AssignTask(func); // still usable, it was copied
+    pool_.AssignTask(std::move(func));
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 4);
+}
+
+TEST_F(AssignTaskTest, StdBind) {
+    MyClass object;
+    pool_.AssignTask(std::bind(&MyClass::WorkWithArgs, &object, 1, 1, 1));
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(object.Sum(), 3);
+}
+
+TEST_F(AssignTaskTest, ReturnValueIsIgnored) {
+    pool_.AssignTask(AddAndReturn, 3);
+    pool_.AssignTask([] { return AddAndReturn(4); });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 7);
+}
+
+TEST_F(AssignTaskTest, OverloadedFunctionThroughLambda) {
+    pool_.AssignTask([] { Overloaded(5); });
+    pool_.AssignTask([] { Overloaded("text"); });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 1005);
+}
+
+TEST_F(AssignTaskTest, ArgumentsAreCopiedWhenAssigned) {
+    Gate gate;
+    std::string text = "abc";
+    std::string received;
+    pool_.AssignTask([&](const std::string& value) {
+        gate.Wait();
+        received = value;
+    }, text);
+    text = "changed";
+    gate.Open();
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(received, "abc");
+}
+
+TEST_F(AssignTaskTest, StdRefPassesReference) {
+    int value = 0;
+    pool_.AssignTask(SetSeven, std::ref(value));
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(value, 7);
+}
+
+TEST_F(AssignTaskTest, MoveOnlyArgument) {
+    pool_.AssignTask(AddPointee, std::make_unique<int>(9));
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 9);
+}
+
+TEST_F(AssignTaskTest, MoveOnlyLambda) {
+    auto first = std::make_unique<int>(3);
+    auto second = std::make_unique<int>(4);
+    pool_.AssignTask([value = std::move(first)] { g_sum += *value; });
+    auto task = [value = std::move(second)]() mutable {
+        g_sum += *value;
+        value.reset();
+    };
+    pool_.AssignTask(std::move(task));
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(g_sum, 7);
+}
+
+TEST_F(AssignTaskTest, CapturedObjectIsDestroyedOnce) {
+    struct Counter
+    {
+        explicit Counter(std::atomic<int>& count) : count_(count) {}
+        ~Counter() { ++count_; }
+        std::atomic<int>& count_;
+    };
+    std::atomic<int> destroyed{0};
+    pool_.AssignTask([value = std::make_unique<Counter>(destroyed)] {});
+    pool_.Terminate();
+    EXPECT_EQ(destroyed, 1);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// WaitAllWorkDone
+
+TEST(WaitTest, ReturnsWhenNothingIsAssigned) {
+    KoThreadPool pool;
+    pool.WaitAllWorkDone(); // before InitThreadPool
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    pool.WaitAllWorkDone();
+    pool.WaitAllWorkDone();
+    pool.Terminate();
+    pool.WaitAllWorkDone(); // after Terminate
+}
+
+TEST(WaitTest, WaitsForRunningTask) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    std::atomic<bool> done{false};
+    pool.AssignTask([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        done = true;
+    });
+    pool.WaitAllWorkDone();
+    EXPECT_TRUE(done);
+}
+
+TEST(WaitTest, DoesNotReturnWhileTaskIsRunning) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    Gate gate;
+    pool.AssignTask([&] { gate.Wait(); });
+    auto waiter = std::async(std::launch::async, [&] { pool.WaitAllWorkDone(); });
+    EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    gate.Open();
+    waiter.get();
+}
+
+TEST(WaitTest, RepeatedBatches) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(4));
+    std::atomic<int> count{0};
+    for (int batch = 1; batch <= 2000; ++batch) {
+        for (int i = 0; i < 7; ++i) {
+            pool.AssignTask([&] { ++count; });
+        }
+        pool.WaitAllWorkDone();
+        ASSERT_EQ(count, batch * 7);
+    }
+}
+
+TEST(WaitTest, SeveralThreadsCanWait) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(4));
+    for (int round = 0; round < 200; ++round) {
+        std::atomic<int> count{0};
+        std::atomic<int> returned_early{0};
+        for (int i = 0; i < 20; ++i) {
+            pool.AssignTask([&] { ++count; });
+        }
+        std::vector<std::thread> waiters;
+        for (int i = 0; i < 4; ++i) {
+            waiters.emplace_back([&] {
+                pool.WaitAllWorkDone();
+                if (count != 20) {
+                    ++returned_early;
+                }
+            });
+        }
+        for (auto& waiter : waiters) {
+            waiter.join();
+        }
+        ASSERT_EQ(returned_early, 0);
+    }
+}
+
+TEST(WaitTest, WaitsForNestedTasks) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(4));
+    std::atomic<int> count{0};
+    std::function<void(int)> node = [&](int depth) {
+        ++count;
+        if (depth > 0) {
+            pool.AssignTask([&node, depth] { node(depth - 1); });
+            pool.AssignTask([&node, depth] { node(depth - 1); });
+        }
+    };
+    for (int round = 1; round <= 50; ++round) {
+        pool.AssignTask([&node] { node(8); });
+        pool.WaitAllWorkDone();
+        ASSERT_EQ(count, round * 511); // 2^9 - 1 nodes
+    }
+}
+
+// See "assigning tasks from another thread" in README.md
+TEST(WaitTest, ProducerThreadJoinedBeforeWait) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(4));
+    std::atomic<int> count{0};
+    pool.AssignTask([&] { ++count; });
+    std::thread producer([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        pool.AssignTask([&] { ++count; });
+    });
+    producer.join();
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 2);
+}
+
+TEST(WaitTest, SeveralProducerThreads) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(4));
+    std::atomic<int> count{0};
+    std::vector<std::thread> producers;
+    for (int i = 0; i < 4; ++i) {
+        producers.emplace_back([&] {
+            for (int j = 0; j < 5000; ++j) {
+                pool.AssignTask([&] { ++count; });
+            }
+        });
+    }
+    for (auto& producer : producers) {
+        producer.join();
+    }
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 20000);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// InitThreadPool, Terminate
+
+TEST(LifecycleTest, DefaultThreadCount) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool());
+    std::atomic<int> count{0};
+    pool.AssignTask([&] { ++count; });
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 1);
+}
+
+TEST(LifecycleTest, NegativeThreadCountFails) {
+    KoThreadPool pool;
+    EXPECT_FALSE(pool.InitThreadPool(-1));
+    EXPECT_TRUE(pool.InitThreadPool(1)); // can be retried
+}
+
+TEST(LifecycleTest, SecondInitFails) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    EXPECT_FALSE(pool.InitThreadPool(2));
+    std::atomic<int> count{0};
+    pool.AssignTask([&] { ++count; }); // the pool still works
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 1);
+}
+
+TEST(LifecycleTest, AssignTaskOnInactivePoolThrows) {
+    KoThreadPool pool;
+    EXPECT_THROW(pool.AssignTask([] {}), std::logic_error);
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    pool.Terminate();
+    EXPECT_THROW(pool.AssignTask([] {}), std::logic_error);
+}
+
+TEST(LifecycleTest, TerminateWithoutInit) {
+    KoThreadPool pool;
+    pool.Terminate();
+    pool.Terminate(true);
+}
+
+TEST(LifecycleTest, TerminateTwice) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    pool.Terminate();
+    pool.Terminate();
+}
+
+TEST(LifecycleTest, CanBeInitializedAgainAfterTerminate) {
+    KoThreadPool pool;
+    std::atomic<int> count{0};
+    for (bool terminate_immediately : {false, true, false}) {
+        ASSERT_TRUE(pool.InitThreadPool(2));
+        pool.AssignTask([&] { ++count; });
+        pool.WaitAllWorkDone();
+        pool.Terminate(terminate_immediately);
+    }
+    EXPECT_EQ(count, 3);
+}
+
+TEST(LifecycleTest, TerminateRunsRemainingTasks) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    std::atomic<int> count{0};
+    for (int i = 0; i < 100; ++i) {
+        pool.AssignTask([&] {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            ++count;
+        });
+    }
+    pool.Terminate();
+    EXPECT_EQ(count, 100);
+}
+
+TEST(LifecycleTest, DestructorRunsRemainingTasks) {
+    std::atomic<int> count{0};
+    {
+        KoThreadPool pool;
+        ASSERT_TRUE(pool.InitThreadPool(2));
+        for (int i = 0; i < 100; ++i) {
+            pool.AssignTask([&] { ++count; });
+        }
+    }
+    EXPECT_EQ(count, 100);
+}
+
+TEST(LifecycleTest, TerminateImmediatelyDiscardsPendingTasks) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started, gate;
+    std::atomic<bool> running_task_done{false};
+    std::atomic<int> pending_done{0};
+    pool.AssignTask([&] {
+        started.Open();
+        gate.Wait();
+        running_task_done = true;
+    });
+    started.Wait();
+    for (int i = 0; i < 10; ++i) {
+        pool.AssignTask([&] { ++pending_done; });
+    }
+    std::thread terminator([&] { pool.Terminate(true); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+    EXPECT_TRUE(running_task_done);
+    EXPECT_EQ(pending_done, 0);
+}
+
+TEST(LifecycleTest, TerminateImmediatelyReleasesWaiter) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started, gate;
+    pool.AssignTask([&] {
+        started.Open();
+        gate.Wait();
+    });
+    started.Wait();
+    for (int i = 0; i < 10; ++i) {
+        pool.AssignTask([] {});
+    }
+    std::thread waiter([&] { pool.WaitAllWorkDone(); });
+    std::thread terminator([&] { pool.Terminate(true); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+    waiter.join(); // hangs if the waiter is not released
+}
+
+TEST(LifecycleTest, AssignTaskFromRunningTaskWhileTerminatingThrows) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate gate;
+    std::atomic<bool> thrown{false};
+    pool.AssignTask([&] {
+        gate.Wait();
+        try {
+            pool.AssignTask([] {});
+        } catch (const std::logic_error&) {
+            thrown = true;
+        }
+    });
+    std::thread terminator([&] { pool.Terminate(); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+    EXPECT_TRUE(thrown);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Exceptions thrown by tasks
+
+TEST(ExceptionTest, NoExceptionByDefault) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    pool.AssignTask([] {});
+    pool.WaitAllWorkDone();
+    EXPECT_FALSE(pool.GetLastTaskException());
+}
+
+TEST(ExceptionTest, LastExceptionIsStoredAndCleared) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    pool.AssignTask([] { throw std::runtime_error("first"); });
+    pool.AssignTask([](const char* message) { throw std::runtime_error(message); }, "second");
+    pool.AssignTask([] {}); // does not reset the exception
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(ExceptionMessage(pool.GetLastTaskException()), "second");
+    pool.ClearLastTaskException();
+    EXPECT_FALSE(pool.GetLastTaskException());
+}
+
+TEST(ExceptionTest, NonStandardException) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    pool.AssignTask([] { throw 42; });
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(ExceptionMessage(pool.GetLastTaskException()), "unknown");
+}
+
+TEST(ExceptionTest, WorkersSurviveExceptions) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    std::atomic<int> count{0};
+    for (int i = 0; i < 100; ++i) {
+        pool.AssignTask([] { throw std::runtime_error("error"); });
+        pool.AssignTask([&] { ++count; });
+    }
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 100);
+}
+
+TEST(ExceptionTest, EmptyFunctionIsReportedAsException) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    pool.AssignTask(std::function<void()>());
+    pool.WaitAllWorkDone();
+    EXPECT_TRUE(pool.GetLastTaskException()); // std::bad_function_call
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Concurrency
+
+TEST(ConcurrencyTest, TasksRunInParallel) {
+    constexpr int kThreads = 4;
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(kThreads));
+    std::mutex mutex;
+    std::condition_variable condition;
+    int arrived = 0;
+    std::atomic<int> met{0};
+    for (int i = 0; i < kThreads; ++i) {
+        // Every task waits for the others, so this hangs unless all run at once.
+        pool.AssignTask([&] {
+            std::unique_lock<std::mutex> lock(mutex);
+            ++arrived;
+            condition.notify_all();
+            condition.wait(lock, [&] { return arrived == kThreads; });
+            ++met;
+        });
+    }
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(met, kThreads);
+}
+
+TEST(ConcurrencyTest, RunsOnWorkerThreadsOnly) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(3));
+    std::mutex mutex;
+    std::set<std::thread::id> ids;
+    for (int i = 0; i < 1000; ++i) {
+        pool.AssignTask([&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            ids.insert(std::this_thread::get_id());
+        });
+    }
+    pool.WaitAllWorkDone();
+    EXPECT_GE(ids.size(), 1u);
+    EXPECT_LE(ids.size(), 3u);
+    EXPECT_EQ(ids.count(std::this_thread::get_id()), 0u);
+}
+
+TEST(ConcurrencyTest, SingleThreadKeepsOrder) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    std::vector<int> order;
+    for (int i = 0; i < 1000; ++i) {
+        pool.AssignTask([&order, i] { order.push_back(i); });
+    }
+    pool.WaitAllWorkDone();
+    std::vector<int> expected(1000);
+    std::iota(expected.begin(), expected.end(), 0);
+    EXPECT_EQ(order, expected);
+}
+
+TEST(ConcurrencyTest, EveryTaskRunsExactlyOnce) {
+    constexpr int kTasks = 100000;
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(8));
+    std::vector<std::atomic<int>> runs(kTasks);
+    for (int i = 0; i < kTasks; ++i) {
+        pool.AssignTask([&runs, i] { ++runs[i]; });
+    }
+    pool.WaitAllWorkDone();
+    EXPECT_TRUE(std::all_of(runs.begin(), runs.end(),
+                            [](const std::atomic<int>& count) { return count == 1; }));
+}
+
+TEST(ConcurrencyTest, CreateAndDestroyRepeatedly) {
+    std::atomic<int> count{0};
+    for (int i = 0; i < 200; ++i) {
+        KoThreadPool pool;
+        ASSERT_TRUE(pool.InitThreadPool(4));
+        pool.AssignTask([&] { ++count; });
+    }
+    EXPECT_EQ(count, 200);
+}

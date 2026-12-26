@@ -81,6 +81,18 @@ producer's task is assigned.
 Tasks assigned from inside a running task need no special care; `WaitAllWorkDone()` waits
 for them too. Do not call `WaitAllWorkDone()` from inside a task, it would wait for itself.
 
+### Test ###
+
+Unit tests use [googletest](https://github.com/google/googletest), which is downloaded by CMake.
+They are not built by default. CMake 3.16 or later is required.
+
+```
+cmake -S . -B build -DKOTHREADPOOL_BUILD_TESTS=ON
+cmake --build build --config Release
+cd build
+ctest -C Release --output-on-failure
+```
+
 ### Migration from previous versions ###
 
 This version is **not compatible** with previous versions. `SetWaitingCnt()` and the public

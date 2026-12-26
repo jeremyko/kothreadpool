@@ -25,3 +25,9 @@ endif()
 
 add_subdirectory(sample)
 
+option(KOTHREADPOOL_BUILD_TESTS "Build unit tests (downloads googletest)" OFF)
+if(KOTHREADPOOL_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(test)
+endif()
+
