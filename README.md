@@ -20,7 +20,7 @@ FIFO queue, and each idle worker takes the next one.
   Arguments are copied or moved, like `std::thread`. Use `std::ref()` to pass a reference.
   Use a lambda for overloaded functions.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
-  including tasks assigned by running tasks. No task count is needed.
+  including tasks assigned by running tasks.
 - **Two ways to stop** : `TerminateGracefully()` runs all remaining tasks first,
   `TerminateImmediately()` discards the tasks that have not started yet. Running tasks are always completed.
 - **Exception safe workers** : an exception thrown by a task does not stop the worker.
@@ -31,33 +31,38 @@ Tasks do not return a value. If you need a result, store it from inside the task
 
 ### Usage ###
 
-see sample directory
-
 ```cpp
+#include <cstdio>
+#include "KoThreadPool.hpp"
 
-MyClass myclass; // Assume that MyClass has the following member functions:
-                 // void MyThreadWork1(), void MyThreadWork2(int,int,int)
-void MyThreadWork() ; // Let's assume there is a free function 
+void PrintSum(int a, int b) { std::printf("%d\n", a + b); }
 
-// ------------ Then you can use this library like this ------------
-KoThreadPool tpool;
-tpool.InitThreadPool(); 
-//tpool.InitThreadPool(4); //explicit thread worker count 
+struct Printer {
+    void PrintProduct(int a, int b) { std::printf("%d\n", a * b); }
+};
 
-//assign your work.
-tpool.AssignTask(MyThreadWork);                              //free function
-tpool.AssignTask(&MyClass::MyThreadWork2, &myclass,1,1,1);   //member function with arguments
-tpool.AssignTask([&myclass]{ myclass.MyThreadWork1(); });    //lambda
+int main() {
+    KoThreadPool tpool;
+    tpool.InitThreadPool(4); // 4 worker threads. InitThreadPool() uses all hardware threads
 
-//wait until all assigned works are done.
-//or you can call "TerminateImmediately()" here to exit program. 
-tpool.WaitAllWorkDone(); // --> blocking call. 
+    // free function : function, arguments...
+    tpool.AssignTask(PrintSum, 1, 2);
 
-//At the end of the program, exit the thread pool.
-tpool.TerminateGracefully(); //wait until all work done
-//tpool.TerminateImmediately(); //discard pending works
+    // member function : function, object pointer, arguments...
+    Printer printer;
+    tpool.AssignTask(&Printer::PrintProduct, &printer, 3, 4);
 
+    // lambda
+    int n = 5;
+    tpool.AssignTask([n] { std::printf("%d\n", n); });
+
+    tpool.WaitAllWorkDone();      // wait until all tasks are done. The pool can be used again
+    tpool.TerminateGracefully();  // stop the worker threads
+}
 ```
+
+It prints 3, 12 and 5. The order may change, because the tasks run at the same time.
+See the [sample](sample/simple_test.cpp) directory for more.
 
 ### Note: assigning tasks from another thread ###
 
