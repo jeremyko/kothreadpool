@@ -95,41 +95,12 @@ ctest -C Release --output-on-failure
 
 ### Benchmark ###
 
-The benchmark uses [nanobench](https://github.com/martinus/nanobench), and the tables are its
-standard output format. One op assigns all tasks of the benchmark and waits until all of them
-are done, so a smaller `ms/op` is better. Creating the pool is not included.
-`:wavy_dash:` marks an unstable result (`err%` over 5%).
+The benchmark uses [nanobench](https://github.com/martinus/nanobench). It measures empty, nested,
+short and long tasks with 1, 2, 4, ... threads, up to the number of hardware threads.
 
-One round is one step of a xorshift generator. A short task takes about 1.3 us, a long task
-about 130 us on the machine below.
-
-#### Windows
-
-Intel Core i7-9700 (8 cores, 8 threads), Windows 11, MSVC 19.52, Release (/O2), C++17
-
-|               ms/op |                op/s |    err% |     total | benchmark
-|--------------------:|--------------------:|--------:|----------:|:----------
-|               16.03 |               62.40 |    1.7% |      1.24 | 100,000 empty tasks - `threads: 4`
-|               66.53 |               15.03 |    4.6% |      1.46 | 100,000 empty tasks - `threads: 8`
-|               12.92 |               77.43 |    1.2% |      1.19 | 100,000 empty tasks from 4 threads - `threads: 4`
-|               20.85 |               47.97 |    5.3% |      1.27 | :wavy_dash: 100,000 empty tasks from 4 threads - `threads: 8`
-|                6.73 |              148.50 |    0.5% |      1.20 | 65,534 nested tasks - `threads: 4`
-|                9.89 |              101.09 |    1.1% |      1.21 | 65,534 nested tasks - `threads: 8`
-|               26.99 |               37.05 |    0.5% |      1.19 | 20,000 short tasks (1,000 rounds) - `no thread pool`
-|                8.48 |              117.98 |    0.3% |      1.21 | 20,000 short tasks (1,000 rounds) - `threads: 4`
-|                8.58 |              116.59 |    0.8% |      1.19 | 20,000 short tasks (1,000 rounds) - `threads: 8`
-|               67.85 |               14.74 |    0.5% |      1.49 | 500 long tasks (100,000 rounds) - `no thread pool`
-|               17.03 |               58.73 |    0.2% |      1.21 | 500 long tasks (100,000 rounds) - `threads: 4`
-|                9.12 |              109.66 |    1.9% |      1.22 | 500 long tasks (100,000 rounds) - `threads: 8`
-|               45.71 |               21.88 |    0.2% |      1.23 | count primes 32 bit 10,000 - `no thread pool`
-|               11.82 |               84.59 |    0.2% |      1.22 | count primes 32 bit 10,000 - `threads: 4`
-|                6.53 |              153.10 |    1.1% |      1.22 | count primes 32 bit 10,000 - `threads: 8`
-
-Results for every thread count : [windows_msvc.md](benchmark/results/windows_msvc.md)
-
-- Tasks of about 100 us or more scale almost linearly with the number of threads.
-- All tasks go through one queue and one lock. For very small tasks this costs more than the
-  work itself, and more threads make it slower. Combine very small tasks into larger ones.
+One op assigns all tasks of the benchmark and waits until all of them are done, so a smaller
+`ms/op` is better. Creating the pool is not included. `:wavy_dash:` marks an unstable result
+(`err%` over 5%).
 
 #### Run the benchmark
 
