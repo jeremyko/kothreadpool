@@ -262,6 +262,24 @@ TEST(WaitTest, DoesNotReturnWhileTaskIsRunning) {
     waiter.get();
 }
 
+TEST(WaitTest, CapturedObjectIsDestroyedBeforeReturn) {
+    struct SlowToDestroy
+    {
+        explicit SlowToDestroy(std::atomic<bool>& destroyed) : destroyed_(destroyed) {}
+        ~SlowToDestroy() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            destroyed_ = true;
+        }
+        std::atomic<bool>& destroyed_;
+    };
+    std::atomic<bool> destroyed{false};
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    pool.AssignTask([object = std::make_unique<SlowToDestroy>(destroyed)] {});
+    pool.WaitAllWorkDone();
+    EXPECT_TRUE(destroyed);
+}
+
 TEST(WaitTest, RepeatedBatches) {
     KoThreadPool pool;
     ASSERT_TRUE(pool.InitThreadPool(4));

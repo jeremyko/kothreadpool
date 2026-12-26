@@ -215,6 +215,9 @@ private:
                 last_task_exception_ = std::current_exception();
             }
 
+            // Destroy captured objects before the task is counted as done.
+            task = nullptr;
+
             bool all_done = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
