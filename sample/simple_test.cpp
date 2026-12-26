@@ -49,8 +49,6 @@ int main()
         exit(1);
     }
 
-    tpool.SetWaitingCnt(10); //set total work count    
-
     for(int i = 0; i < 10; i++ ){
         std::function<void()> temp_func = std::bind( &MyClass::SumWork, &myclass,1) ;
         tpool.AssignTask(temp_func)  ;

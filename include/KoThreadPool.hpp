@@ -22,8 +22,6 @@
 #ifndef KOTHREADPOOL_HPP
 #define KOTHREADPOOL_HPP
 
-#include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
@@ -35,71 +33,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-enum ENUM_COND_VAR_RSLT
-{
-    COND_VAR_RSLT_TIMEOUT = 0,
-    COND_VAR_RSLT_SIGNALED
-};
-
-class CondVar
-{
-public:
-    CondVar() = default;
-    ~CondVar() = default;
-
-    void NotifyOne() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ++notifications_;
-        }
-        condition_.notify_one();
-    }
-
-    void NotifyAll() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ++notifications_;
-        }
-        condition_.notify_all();
-    }
-
-    void WaitForSignal() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this] {
-            return notifications_ > 0 || all_waiters_released_;
-        });
-        if (!all_waiters_released_ && notifications_ > 0)
-            --notifications_;
-    }
-
-    ENUM_COND_VAR_RSLT WaitForSignalTimeout(int timeout_secs) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        const bool signaled = condition_.wait_for(
-            lock, std::chrono::seconds(timeout_secs), [this] {
-                return notifications_ > 0 || all_waiters_released_;
-            });
-        if (!signaled)
-            return COND_VAR_RSLT_TIMEOUT;
-        if (!all_waiters_released_ && notifications_ > 0)
-            --notifications_;
-        return COND_VAR_RSLT_SIGNALED;
-    }
-
-    void SetAllWaitingEnd() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            all_waiters_released_ = true;
-        }
-        condition_.notify_all();
-    }
-
-private:
-    std::mutex mutex_;
-    std::condition_variable condition_;
-    std::size_t notifications_ = 0;
-    bool all_waiters_released_ = false;
-};
 
 class KoThreadPool
 {
@@ -199,18 +132,12 @@ public:
         }
     }
 
-
-    void SetWaitingCnt(std::size_t count) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        waiting_cnt_.store(count);
-        done_cnt_.store(0);
-    }
-
+    // Blocks until all assigned tasks, including tasks assigned by running tasks, are done.
+    // Must not be called from inside a task.
     void WaitAllWorkDone() {
         std::unique_lock<std::mutex> lock(mutex_);
         completion_condition_.wait(lock, [this] {
-            return done_cnt_.load() >= waiting_cnt_.load() ||
-                   (stopping_ && task_queue_.empty() && active_tasks_ == 0);
+            return IsAllWorkDone();
         });
     }
 
@@ -223,9 +150,6 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         last_task_exception_ = std::exception_ptr();
     }
-
-    std::atomic<std::size_t> waiting_cnt_{static_cast<std::size_t>(-1)};
-    std::atomic<std::size_t> done_cnt_{0};
 
 private:
     std::queue<std::function<void()> > task_queue_;
@@ -240,6 +164,11 @@ private:
     std::size_t active_tasks_ = 0;
     int num_of_threads_ = -1;
     std::exception_ptr last_task_exception_;
+
+    // mutex_ must be held.
+    bool IsAllWorkDone() const {
+        return task_queue_.empty() && active_tasks_ == 0;
+    }
 
     template <typename Task>
     void EnqueueTask(Task&& task) {
@@ -284,12 +213,15 @@ private:
                 last_task_exception_ = std::current_exception();
             }
 
+            bool all_done = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 --active_tasks_;
-                ++done_cnt_;
+                all_done = IsAllWorkDone();
             }
-            completion_condition_.notify_all();
+            if (all_done) {
+                completion_condition_.notify_all();
+            }
         }
     }
 
