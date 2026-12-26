@@ -61,8 +61,8 @@ int main()
 
     std::cout << "all work done \n" ;
     //time to program exit, terminate thread pool.
-    tpool.Terminate(); //graceful terminate : wait until all work done
-    //tpool.Terminate(true); //true -->> terminate immediately
+    tpool.TerminateGracefully(); //wait until all work done
+    //tpool.TerminateImmediately(); //discard pending works
     return 0;
 }
 

@@ -31,7 +31,7 @@ private:
     std::shared_future<void> future_{promise_.get_future()};
 };
 
-// Returns after another thread has called Terminate(). Tasks assigned here are no-ops.
+// Returns after another thread has started to terminate the pool. Tasks assigned here are no-ops.
 void WaitUntilStopping(KoThreadPool& pool) {
     for (;;) {
         try {
@@ -222,7 +222,7 @@ TEST_F(AssignTaskTest, CapturedObjectIsDestroyedOnce) {
     };
     std::atomic<int> destroyed{0};
     pool_.AssignTask([value = std::make_unique<Counter>(destroyed)] {});
-    pool_.Terminate();
+    pool_.TerminateGracefully();
     EXPECT_EQ(destroyed, 1);
 }
 
@@ -235,8 +235,8 @@ TEST(WaitTest, ReturnsWhenNothingIsAssigned) {
     ASSERT_TRUE(pool.InitThreadPool(2));
     pool.WaitAllWorkDone();
     pool.WaitAllWorkDone();
-    pool.Terminate();
-    pool.WaitAllWorkDone(); // after Terminate
+    pool.TerminateGracefully();
+    pool.WaitAllWorkDone(); // after termination
 }
 
 TEST(WaitTest, WaitsForRunningTask) {
@@ -353,7 +353,7 @@ TEST(WaitTest, SeveralProducerThreads) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// InitThreadPool, Terminate
+// InitThreadPool, TerminateGracefully, TerminateImmediately
 
 TEST(LifecycleTest, DefaultThreadCount) {
     KoThreadPool pool;
@@ -384,36 +384,41 @@ TEST(LifecycleTest, AssignTaskOnInactivePoolThrows) {
     KoThreadPool pool;
     EXPECT_THROW(pool.AssignTask([] {}), std::logic_error);
     ASSERT_TRUE(pool.InitThreadPool(1));
-    pool.Terminate();
+    pool.TerminateGracefully();
     EXPECT_THROW(pool.AssignTask([] {}), std::logic_error);
 }
 
 TEST(LifecycleTest, TerminateWithoutInit) {
     KoThreadPool pool;
-    pool.Terminate();
-    pool.Terminate(true);
+    pool.TerminateGracefully();
+    pool.TerminateImmediately();
 }
 
 TEST(LifecycleTest, TerminateTwice) {
     KoThreadPool pool;
     ASSERT_TRUE(pool.InitThreadPool(2));
-    pool.Terminate();
-    pool.Terminate();
+    pool.TerminateGracefully();
+    pool.TerminateGracefully();
 }
 
 TEST(LifecycleTest, CanBeInitializedAgainAfterTerminate) {
     KoThreadPool pool;
     std::atomic<int> count{0};
-    for (bool terminate_immediately : {false, true, false}) {
+    for (int i = 0; i < 3; ++i) {
         ASSERT_TRUE(pool.InitThreadPool(2));
         pool.AssignTask([&] { ++count; });
         pool.WaitAllWorkDone();
-        pool.Terminate(terminate_immediately);
+        pool.TerminateGracefully();
+
+        ASSERT_TRUE(pool.InitThreadPool(2));
+        pool.AssignTask([&] { ++count; });
+        pool.WaitAllWorkDone();
+        pool.TerminateImmediately();
     }
-    EXPECT_EQ(count, 3);
+    EXPECT_EQ(count, 6);
 }
 
-TEST(LifecycleTest, TerminateRunsRemainingTasks) {
+TEST(LifecycleTest, TerminateGracefullyRunsRemainingTasks) {
     KoThreadPool pool;
     ASSERT_TRUE(pool.InitThreadPool(1));
     std::atomic<int> count{0};
@@ -423,7 +428,7 @@ TEST(LifecycleTest, TerminateRunsRemainingTasks) {
             ++count;
         });
     }
-    pool.Terminate();
+    pool.TerminateGracefully();
     EXPECT_EQ(count, 100);
 }
 
@@ -454,7 +459,7 @@ TEST(LifecycleTest, TerminateImmediatelyDiscardsPendingTasks) {
     for (int i = 0; i < 10; ++i) {
         pool.AssignTask([&] { ++pending_done; });
     }
-    std::thread terminator([&] { pool.Terminate(true); });
+    std::thread terminator([&] { pool.TerminateImmediately(); });
     WaitUntilStopping(pool);
     gate.Open();
     terminator.join();
@@ -475,7 +480,7 @@ TEST(LifecycleTest, TerminateImmediatelyReleasesWaiter) {
         pool.AssignTask([] {});
     }
     std::thread waiter([&] { pool.WaitAllWorkDone(); });
-    std::thread terminator([&] { pool.Terminate(true); });
+    std::thread terminator([&] { pool.TerminateImmediately(); });
     WaitUntilStopping(pool);
     gate.Open();
     terminator.join();
@@ -495,7 +500,7 @@ TEST(LifecycleTest, AssignTaskFromRunningTaskWhileTerminatingThrows) {
             thrown = true;
         }
     });
-    std::thread terminator([&] { pool.Terminate(); });
+    std::thread terminator([&] { pool.TerminateGracefully(); });
     WaitUntilStopping(pool);
     gate.Open();
     terminator.join();

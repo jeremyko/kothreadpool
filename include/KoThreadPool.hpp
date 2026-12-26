@@ -43,7 +43,7 @@ public:
     KoThreadPool() = default;
 
     ~KoThreadPool() {
-        Terminate(false);
+        TerminateGracefully();
     }
 
     KoThreadPool(const KoThreadPool&) = delete;
@@ -127,32 +127,12 @@ public:
         });
     }
 
-    void Terminate(bool terminate_immediately = false) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!initialized_ && workers_.empty()){
-                return;
-            }
-            stopping_ = true;
-            discard_pending_ = terminate_immediately;
-            if (discard_pending_) {
-                while (!task_queue_.empty()){
-                    task_queue_.pop();
-                }
-            }
-        }
-        task_condition_.notify_all();
-        completion_condition_.notify_all();
-        JoinWorkers();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            initialized_ = false;
-            stopping_ = false;
-            discard_pending_ = false;
-            active_tasks_ = 0;
-            num_of_threads_ = 0;
-        }
-    }
+    // Runs all remaining tasks, then stops the worker threads.
+    void TerminateGracefully() { StopWorkers(false); }
+
+    // Discards the tasks that have not started yet, then stops the worker threads.
+    // Running tasks are always completed.
+    void TerminateImmediately() { StopWorkers(true); }
 
     // Blocks until all assigned tasks, including tasks assigned by running tasks, are done.
     // Must not be called from inside a task.
@@ -244,6 +224,33 @@ private:
             if (all_done) {
                 completion_condition_.notify_all();
             }
+        }
+    }
+
+    void StopWorkers(bool discard_pending) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!initialized_ && workers_.empty()){
+                return;
+            }
+            stopping_ = true;
+            discard_pending_ = discard_pending;
+            if (discard_pending_) {
+                while (!task_queue_.empty()){
+                    task_queue_.pop();
+                }
+            }
+        }
+        task_condition_.notify_all();
+        completion_condition_.notify_all();
+        JoinWorkers();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            initialized_ = false;
+            stopping_ = false;
+            discard_pending_ = false;
+            active_tasks_ = 0;
+            num_of_threads_ = 0;
         }
     }
 

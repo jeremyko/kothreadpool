@@ -21,8 +21,8 @@ FIFO queue, and each idle worker takes the next one.
   Use a lambda for overloaded functions.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
   including tasks assigned by running tasks. No task count is needed.
-- **Two ways to stop** : `Terminate()` runs all remaining tasks first, `Terminate(true)`
-  discards the tasks that have not started yet. Running tasks are always completed.
+- **Two ways to stop** : `TerminateGracefully()` runs all remaining tasks first,
+  `TerminateImmediately()` discards the tasks that have not started yet. Running tasks are always completed.
 - **Exception safe workers** : an exception thrown by a task does not stop the worker.
   The last one is available through `GetLastTaskException()`.
 
@@ -50,12 +50,12 @@ tpool.AssignTask(&MyClass::MyThreadWork2, &myclass,1,1,1);   //member function w
 tpool.AssignTask([&myclass]{ myclass.MyThreadWork1(); });    //lambda
 
 //wait until all assigned works are done.
-//or you can call "Terminate(true)" here to exit program. 
+//or you can call "TerminateImmediately()" here to exit program. 
 tpool.WaitAllWorkDone(); // --> blocking call. 
 
 //At the end of the program, exit the thread pool.
-tpool.Terminate(); //graceful terminate : wait until all work done
-//tpool.Terminate(true); // terminate immediately
+tpool.TerminateGracefully(); //wait until all work done
+//tpool.TerminateImmediately(); //discard pending works
 
 ```
 
@@ -129,6 +129,10 @@ a task count.
 5. The unused `CondVar` class and `ENUM_COND_VAR_RSLT` have been removed. If you used them
    directly, use `std::condition_variable` instead.
 
-6. C++17 or later is required. Previous versions supported C++11.
+6. `Terminate()` has been split into two functions.
+    - `Terminate()`, `Terminate(false)` -> `TerminateGracefully()`
+    - `Terminate(true)` -> `TerminateImmediately()`
 
-7. CMake 3.10 or later is required to build the sample.
+7. C++17 or later is required. Previous versions supported C++11.
+
+8. CMake 3.10 or later is required to build the sample.
