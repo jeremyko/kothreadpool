@@ -5,6 +5,25 @@
 
 simple thread pool library for c++  
 
+KoThreadPool runs your tasks on a fixed number of worker threads. Worker threads are created
+once and reused, so you do not need to create a thread for every task. Tasks wait in a single
+FIFO queue, and each idle worker takes the next one.
+
+- **Header only** : just include `include/KoThreadPool.hpp`. No dependencies other than the
+  C++ standard library.
+- **C++11 or later**
+- **Any callable** : lambdas, free functions and member functions (call them from a lambda).
+  A task takes no arguments, so capture what it needs. Captured values must be copyable.
+- **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
+  including tasks assigned by running tasks. No task count is needed.
+- **Two ways to stop** : `Terminate()` runs all remaining tasks first, `Terminate(true)`
+  discards the tasks that have not started yet. Running tasks are always completed.
+- **Exception safe workers** : an exception thrown by a task does not stop the worker.
+  The last one is available through `GetLastTaskException()`.
+
+Tasks do not return a value. If you need a result, store it from inside the task or use
+`std::promise`.
+
 ### Usage ###
 
 see sample directory
@@ -21,12 +40,9 @@ tpool.InitThreadPool();
 //tpool.InitThreadPool(4); //explicit thread worker count 
 
 //assign your work.
-std::function<void()> temp_func1 = std::bind( &MyClass::MyThreadWork1, &myclass)  ;
-tpool.AssignTask(temp_func1 )  ;
-std::function<void()> temp_func2 = std::bind( &MyClass::MyThreadWork2, &myclass,1,1,1)  ;
-tpool.AssignTask(temp_func2 )  ;
-std::function<void()> temp_func3 = std::bind( &MyThreadWork )  ;
-tpool.AssignTask(temp_func3 )  ;
+tpool.AssignTask([&myclass]{ myclass.MyThreadWork1(); });
+tpool.AssignTask([&myclass]{ myclass.MyThreadWork2(1,1,1); });
+tpool.AssignTask(MyThreadWork);
 
 //wait until all assigned works are done.
 //or you can call "Terminate(true)" here to exit program. 

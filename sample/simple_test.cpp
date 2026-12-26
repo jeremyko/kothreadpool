@@ -50,8 +50,7 @@ int main()
     }
 
     for(int i = 0; i < 10; i++ ){
-        std::function<void()> temp_func = std::bind( &MyClass::SumWork, &myclass,1) ;
-        tpool.AssignTask(temp_func)  ;
+        tpool.AssignTask([&myclass]{ myclass.SumWork(1); });
     }
     //wait all works done.
     tpool.WaitAllWorkDone(); // --> blocking call. 
