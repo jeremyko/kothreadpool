@@ -63,6 +63,42 @@ int main() {
 It prints 3, 12 and 5. The order may change, because the tasks run at the same time.
 See [simple_test.cpp](sample/simple_test.cpp) for a complete example.
 
+### Use with CMake ###
+
+You can copy `include/KoThreadPool.hpp` to your project, or let CMake find it. The target
+`KoThreadPool::KoThreadPool` sets the include path, C++17 and the thread library.
+
+Download it with `FetchContent` (CMake 3.14 or later) :
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  kothreadpool
+  GIT_REPOSITORY https://github.com/jeremyko/kothreadpool.git
+  GIT_TAG        v1.0.0
+)
+FetchContent_MakeAvailable(kothreadpool)
+
+target_link_libraries(my_app PRIVATE KoThreadPool::KoThreadPool)
+```
+
+Or install it, and use `find_package` :
+
+```
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/path/to/install
+cmake --build build --config Release
+cmake --install build --config Release
+```
+
+```cmake
+# configure your project with -DCMAKE_PREFIX_PATH=/path/to/install
+find_package(KoThreadPool 1.0 REQUIRED)
+
+target_link_libraries(my_app PRIVATE KoThreadPool::KoThreadPool)
+```
+
+`cmake --install` requires CMake 3.15 or later. With an older version, build the `install` target.
+
 ### Return values ###
 
 Use `SubmitTask()` instead of `AssignTask()` if you need the result of a task. The arguments are the same.
