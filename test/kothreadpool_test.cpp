@@ -426,6 +426,254 @@ TEST(AssignLoopSingleThreadTest, TerminateImmediatelyCompletesTheRunningBlock) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// TaskGroup
+
+class TaskGroupTest : public AssignTaskTest {};
+
+TEST_F(TaskGroupTest, WaysToAssignATask) {
+    MyClass object;
+    int value = 0;
+    std::function<void()> function = AddTen;
+    KoThreadPool::TaskGroup group(pool_);
+    group.AssignTask(AddTen);
+    group.AssignTask(function);
+    group.AssignTask(AddLength, "abc", 2);
+    group.AssignTask(AddPointee, std::make_unique<int>(5));
+    group.AssignTask([pointer = std::make_unique<int>(3)] { g_sum += *pointer; });
+    group.AssignTask(&MyClass::WorkWithArgs, &object, 1, 2, 3);
+    group.AssignTask(SetSeven, std::ref(value));
+    group.Wait();
+    EXPECT_EQ(g_sum, 34);
+    EXPECT_EQ(object.Sum(), 6);
+    EXPECT_EQ(value, 7);
+    EXPECT_FALSE(group.GetLastTaskException());
+}
+
+TEST_F(TaskGroupTest, WaitsForItsOwnTasksOnly) {
+    Gate gate;
+    std::atomic<int> count{0};
+    pool_.AssignTask([&] { gate.Wait(); });
+    KoThreadPool::TaskGroup blocked(pool_);
+    blocked.AssignTask([&] { gate.Wait(); });
+    {
+        KoThreadPool::TaskGroup group(pool_);
+        for (int i = 0; i < 100; ++i) {
+            group.AssignTask([&] { ++count; });
+        }
+        group.Wait(); // hangs if it waits for the other tasks
+        EXPECT_EQ(count, 100);
+    }
+    gate.Open();
+    pool_.WaitAllWorkDone(); // the tasks use gate
+}
+
+TEST_F(TaskGroupTest, WaitsForRunningTask) {
+    KoThreadPool::TaskGroup group(pool_);
+    std::atomic<bool> done{false};
+    group.AssignTask([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        done = true;
+    });
+    group.Wait();
+    EXPECT_TRUE(done);
+}
+
+TEST_F(TaskGroupTest, EmptyGroupDoesNotWait) {
+    KoThreadPool::TaskGroup group(pool_);
+    group.Wait();
+    group.AssignLoop(5, 5, [](std::size_t) {});
+    group.Wait();
+}
+
+TEST_F(TaskGroupTest, CanBeUsedAgain) {
+    KoThreadPool::TaskGroup group(pool_);
+    std::atomic<int> count{0};
+    for (int round = 1; round <= 1000; ++round) {
+        for (int i = 0; i < 5; ++i) {
+            group.AssignTask([&] { ++count; });
+        }
+        group.Wait();
+        ASSERT_EQ(count, round * 5);
+    }
+}
+
+TEST_F(TaskGroupTest, CreateAndDestroyRepeatedly) {
+    for (int round = 0; round < 5000; ++round) {
+        std::atomic<int> count{0};
+        {
+            KoThreadPool::TaskGroup group(pool_);
+            group.AssignTask([&] { ++count; });
+            group.AssignTask([&] { ++count; });
+        } // the destructor waits
+        ASSERT_EQ(count, 2);
+    }
+}
+
+TEST_F(TaskGroupTest, AssignLoop) {
+    std::vector<std::atomic<int>> runs(1000);
+    KoThreadPool::TaskGroup group(pool_);
+    group.AssignLoop(0, runs.size(), [&, one = std::make_unique<int>(1)](std::size_t i) {
+        runs[i] += *one;
+    });
+    group.Wait();
+    for (const auto& run : runs) {
+        ASSERT_EQ(run, 1);
+    }
+}
+
+TEST_F(TaskGroupTest, WaitsForNestedTasks) {
+    KoThreadPool::TaskGroup group(pool_);
+    std::atomic<int> count{0};
+    for (int i = 0; i < 10; ++i) {
+        group.AssignTask([&] {
+            for (int j = 0; j < 10; ++j) {
+                group.AssignTask([&] {
+                    group.AssignLoop(0, 10, [&](std::size_t) { ++count; });
+                });
+            }
+        });
+    }
+    group.Wait();
+    EXPECT_EQ(count, 1000);
+}
+
+TEST_F(TaskGroupTest, CapturedObjectIsDestroyedBeforeWaitReturns) {
+    for (int round = 0; round < 1000; ++round) {
+        auto object = std::make_shared<int>(1);
+        std::weak_ptr<int> weak = object;
+        KoThreadPool::TaskGroup group(pool_);
+        group.AssignTask([object] {});
+        group.AssignLoop(0, 10, [object = std::move(object)](std::size_t) {});
+        group.Wait();
+        ASSERT_TRUE(weak.expired());
+    }
+}
+
+TEST_F(TaskGroupTest, SeveralThreadsShareThePool) {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> users;
+    for (int user = 0; user < 4; ++user) {
+        users.emplace_back([&] {
+            for (int round = 0; round < 200; ++round) {
+                std::atomic<int> count{0};
+                KoThreadPool::TaskGroup group(pool_);
+                for (int i = 0; i < 10; ++i) {
+                    group.AssignTask([&] { ++count; });
+                }
+                group.Wait();
+                if (count != 10) {
+                    ++wrong;
+                }
+            }
+        });
+    }
+    for (auto& user : users) {
+        user.join();
+    }
+    EXPECT_EQ(wrong, 0);
+}
+
+TEST_F(TaskGroupTest, ExceptionIsStoredInItsGroup) {
+    KoThreadPool::TaskGroup group(pool_);
+    KoThreadPool::TaskGroup loop_group(pool_);
+    KoThreadPool::TaskGroup other(pool_);
+    std::atomic<int> count{0};
+    group.AssignTask([] { throw std::runtime_error("task"); });
+    group.Wait();
+    loop_group.AssignLoop(0, 100, [&](std::size_t i) {
+        if (i == 30) {
+            throw std::runtime_error("loop");
+        }
+        ++count;
+    });
+    loop_group.Wait();
+    other.AssignTask([] {});
+    other.Wait();
+    EXPECT_EQ(ExceptionMessage(group.GetLastTaskException()), "task");
+    EXPECT_EQ(ExceptionMessage(loop_group.GetLastTaskException()), "loop");
+    EXPECT_EQ(count, 99);
+    EXPECT_FALSE(other.GetLastTaskException());
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(ExceptionMessage(pool_.GetLastTaskException()), "loop");
+}
+
+TEST_F(TaskGroupTest, WaitFromRunningTaskThrows) {
+    KoThreadPool::TaskGroup group(pool_);
+    EXPECT_THROW(pool_.SubmitTask([&] { group.Wait(); }).get(), std::logic_error);
+    group.AssignTask([&] { group.Wait(); });
+    group.Wait();
+    EXPECT_TRUE(group.GetLastTaskException());
+}
+
+TEST_F(TaskGroupTest, TaskCanWaitForAGroupOfAnotherPool) {
+    KoThreadPool other;
+    ASSERT_TRUE(other.InitThreadPool(1));
+    std::atomic<int> count{0};
+    pool_.SubmitTask([&] {
+        KoThreadPool::TaskGroup group(other);
+        group.AssignTask([&] { ++count; });
+        group.Wait();
+    }).get();
+    EXPECT_EQ(count, 1);
+}
+
+TEST_F(TaskGroupTest, InactivePoolThrows) {
+    pool_.TerminateGracefully();
+    KoThreadPool::TaskGroup group(pool_);
+    EXPECT_THROW(group.AssignTask([] {}), std::logic_error);
+    EXPECT_THROW(group.AssignLoop(0, 10, [](std::size_t) {}), std::logic_error);
+    group.Wait(); // hangs if the rejected tasks are counted
+}
+
+TEST(TaskGroupLifecycleTest, DiscardedTasksAreDone) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started, gate;
+    std::atomic<int> count{0};
+    pool.AssignTask([&] {
+        started.Open();
+        gate.Wait();
+    });
+    started.Wait();
+    KoThreadPool::TaskGroup group(pool);
+    for (int i = 0; i < 10; ++i) {
+        group.AssignTask([&] { ++count; });
+    }
+    group.AssignLoop(0, 10, [&](std::size_t) { ++count; });
+    std::thread terminator([&] { pool.TerminateImmediately(); });
+    group.Wait(); // hangs if the discarded tasks are still counted
+    gate.Open();
+    terminator.join();
+    EXPECT_EQ(count, 0);
+}
+
+TEST(TaskGroupLifecycleTest, PoolCanBeDestroyedBeforeTheGroup) {
+    auto pool = std::make_unique<KoThreadPool>();
+    ASSERT_TRUE(pool->InitThreadPool(2));
+    std::atomic<int> count{0};
+    KoThreadPool::TaskGroup group(*pool);
+    for (int i = 0; i < 100; ++i) {
+        group.AssignTask([&] { ++count; });
+    }
+    pool.reset();
+    group.Wait();
+    EXPECT_EQ(count, 100);
+}
+
+TEST(TaskGroupDeathTest, UnfinishedGroupDestroyedInsideTaskAborts) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_DEATH({
+        KoThreadPool pool;
+        pool.InitThreadPool(1);
+        pool.AssignTask([&pool] {
+            KoThreadPool::TaskGroup group(pool);
+            group.AssignTask([] {});
+        });
+        pool.WaitAllWorkDone();
+    }, "unfinished task group destroyed inside a task");
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // WaitAllWorkDone
 
 TEST(WaitTest, ReturnsWhenNothingIsAssigned) {

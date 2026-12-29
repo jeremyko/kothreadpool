@@ -41,6 +41,8 @@
 class KoThreadPool
 {
 public:
+    class TaskGroup; // waits for some of the tasks. See below
+
     KoThreadPool() = default;
 
     // Must not run inside a task of this pool, e.g. because the task owns the last shared_ptr.
@@ -408,6 +410,139 @@ private:
             }
         }
         workers_.clear();
+    }
+};
+
+// Assigns tasks to a pool, and waits for these tasks only. WaitAllWorkDone() waits for all tasks
+// of the pool, also for those of other users.
+// The pool must exist as long as tasks are assigned to the group.
+class KoThreadPool::TaskGroup
+{
+public:
+    explicit TaskGroup(KoThreadPool& pool) : pool_(pool) {}
+
+    // Waits like Wait(), because the tasks may use variables of the caller.
+    // Must not run inside a task of the pool while tasks of the group are not done.
+    ~TaskGroup() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (unfinished_tasks_ > 0 && current_pool_ == &pool_) {
+            // Waiting could block forever. A destructor cannot throw.
+            std::cerr << "KoThreadPool: unfinished task group destroyed inside a task\n";
+            std::terminate();
+        }
+        WaitUntilDone(lock);
+    }
+
+    TaskGroup(const TaskGroup&) = delete;
+    TaskGroup(TaskGroup&&) = delete;
+    TaskGroup& operator=(const TaskGroup&) = delete;
+    TaskGroup& operator=(TaskGroup&&) = delete;
+
+    // Same as KoThreadPool::AssignTask().
+    template <typename Func, typename... Args>
+    void AssignTask(Func&& func, Args&&... args) {
+        auto call = [func = std::decay_t<Func>(std::forward<Func>(func)),
+                     params = std::make_tuple(std::forward<Args>(args)...)]() mutable {
+            std::apply(std::move(func), std::move(params));
+        };
+        pool_.AssignTask(GroupTask<decltype(call)>{Ticket(this), std::move(call)});
+    }
+
+    // Same as KoThreadPool::AssignLoop().
+    template <typename Func>
+    void AssignLoop(std::size_t begin, std::size_t end, Func&& func,
+                    std::size_t num_of_blocks = 0) {
+        pool_.AssignLoop(begin, end,
+                         GroupTask<std::decay_t<Func>>{Ticket(this), std::forward<Func>(func)},
+                         num_of_blocks);
+    }
+
+    // Blocks until all tasks of this group, including tasks that they assigned to this group,
+    // are done or discarded by TerminateImmediately(). The group can be used again.
+    // Throws std::logic_error if it is called from inside a task of the pool.
+    void Wait() {
+        if (current_pool_ == &pool_) {
+            // If all workers wait, no task can run.
+            throw std::logic_error(
+                "KoThreadPool: cannot wait for a task group from inside a task of the pool");
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        WaitUntilDone(lock);
+    }
+
+    // The last exception thrown by a task of this group.
+    std::exception_ptr GetLastTaskException() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return last_task_exception_;
+    }
+
+private:
+    // Counts a task until it is destroyed, so a discarded task is counted as done too.
+    class Ticket
+    {
+    public:
+        explicit Ticket(TaskGroup* group) : group_(group) {
+            std::lock_guard<std::mutex> lock(group_->mutex_);
+            ++group_->unfinished_tasks_;
+        }
+        // std::function needs a callable that can be copied.
+        Ticket(const Ticket& other) : Ticket(other.group_) {}
+        Ticket(Ticket&& other) noexcept : group_(std::exchange(other.group_, nullptr)) {}
+        Ticket& operator=(const Ticket&) = delete;
+        Ticket& operator=(Ticket&&) = delete;
+        ~Ticket() {
+            if (group_ == nullptr) {
+                return;
+            }
+            // Notify while mutex_ is held. After that, the group may be destroyed.
+            std::lock_guard<std::mutex> lock(group_->mutex_);
+            if (--group_->unfinished_tasks_ == 0) {
+                group_->done_condition_.notify_all();
+            }
+        }
+
+        void StoreException() const {
+            std::lock_guard<std::mutex> lock(group_->mutex_);
+            group_->last_task_exception_ = std::current_exception();
+        }
+
+    private:
+        TaskGroup* group_;
+    };
+
+    // The pool stores the exception too, so it is thrown again.
+    template <typename Func>
+    struct GroupTask
+    {
+        Ticket ticket; // declared first, so captured objects are destroyed before the task is done
+        Func func;
+
+        void operator()() {
+            try {
+                func();
+            } catch (...) {
+                ticket.StoreException();
+                throw;
+            }
+        }
+        void operator()(std::size_t i) const {
+            try {
+                func(i);
+            } catch (...) {
+                ticket.StoreException();
+                throw;
+            }
+        }
+    };
+
+    KoThreadPool& pool_;
+    mutable std::mutex mutex_;
+    std::condition_variable done_condition_;
+    std::size_t unfinished_tasks_ = 0;
+    std::exception_ptr last_task_exception_;
+
+    void WaitUntilDone(std::unique_lock<std::mutex>& lock) {
+        done_condition_.wait(lock, [this] { return unfinished_tasks_ == 0; });
     }
 };
 

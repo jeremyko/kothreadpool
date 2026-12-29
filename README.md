@@ -25,6 +25,7 @@ FIFO queue, and each idle worker takes the next one.
 - **Loops** : `AssignLoop(begin, end, func)` runs `func(i)` for every index on several threads.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
   including tasks assigned by running tasks.
+- **Task groups** : `KoThreadPool::TaskGroup` waits for some of the tasks, not for the whole pool.
 - **Two ways to stop** : `TerminateGracefully()` runs all remaining tasks first,
   `TerminateImmediately()` discards the tasks that have not started yet. Running tasks are always completed.
 - **Exception safe workers** : an exception thrown by a task does not stop the worker.
@@ -77,7 +78,7 @@ include(FetchContent)
 FetchContent_Declare(
   kothreadpool
   GIT_REPOSITORY https://github.com/jeremyko/kothreadpool.git
-  GIT_TAG        v1.0.0
+  GIT_TAG        v1.1.0
 )
 FetchContent_MakeAvailable(kothreadpool)
 
@@ -139,6 +140,26 @@ worker thread. To use another number, pass it as the last argument : `AssignLoop
   a lock or `std::atomic`.
 - If the function throws an exception, the other elements are still processed.
 - `TerminateImmediately()` completes the blocks that are already running.
+
+### Task groups ###
+
+`WaitAllWorkDone()` waits for all tasks of the pool. If several parts of a program share one pool,
+use `KoThreadPool::TaskGroup` to wait for your own tasks only.
+
+```cpp
+KoThreadPool::TaskGroup group(tpool);
+group.AssignTask(func, 1, 2);
+group.AssignLoop(0, n, [&](std::size_t i) { /* work */ });
+group.Wait();  // does not wait for the other tasks of tpool
+```
+
+- `AssignTask()` and `AssignLoop()` are used in the same way as those of the pool.
+- `Wait()` also waits for the tasks that a task of the group assigns to the same group.
+- `GetLastTaskException()` of the group returns the last exception thrown by its own tasks.
+- The destructor waits too, so the tasks can safely use variables declared before the group.
+- Tasks discarded by `TerminateImmediately()` are counted as done.
+- Do not wait for a group inside a task of the same pool. `Wait()` throws `std::logic_error`. If a
+  group is destroyed there before its tasks are done, the program prints a message and aborts.
 
 ### Note: assigning tasks from another thread ###
 
