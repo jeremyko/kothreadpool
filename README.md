@@ -1,6 +1,8 @@
 
 # KoThreadPool #
 
+[![CI](https://github.com/jeremyko/kothreadpool/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/jeremyko/kothreadpool/actions/workflows/ci.yml)
+
 ### What ###
 
 simple thread pool library for c++  

@@ -1,0 +1,84 @@
+name: CI
+
+# Skipped if a push or a pull request changes only documents.
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch: # run it by hand from the Actions tab
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # also on Windows
+
+jobs:
+  test:
+    name: ${{ matrix.target.name }}, ${{ matrix.config }}
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+        target:
+          - { name: Windows MSVC, os: windows-latest }
+          - { name: Linux g++, os: ubuntu-latest, cxx: g++ }
+          - { name: Linux clang++, os: ubuntu-latest, cxx: clang++ }
+          - { name: macOS, os: macos-latest }
+        include:
+          - config: Debug
+            target:
+              name: Linux ASan + UBSan
+              os: ubuntu-latest
+              cxx: g++
+              flags: -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
+          - config: Debug
+            target:
+              name: Linux TSan
+              os: ubuntu-latest
+              cxx: g++
+              flags: -O1 -fsanitize=thread
+    env:
+      CXX: ${{ matrix.target.cxx }}
+      CXXFLAGS: ${{ matrix.target.flags }}
+    steps:
+      - uses: actions/checkout@v7
+      # ThreadSanitizer cannot start if the kernel randomizes more address bits.
+      - name: Prepare TSan
+        if: contains(matrix.target.flags, 'thread')
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DKOTHREADPOOL_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} --parallel 4
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+      - name: Sample
+        run: ./build/sample/${{ runner.os == 'Windows' && matrix.config || '.' }}/simple_test
+
+  package:
+    name: find_package, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          cmake --install build --config Release --prefix "$PWD/install"
+      - name: Build the sample with the installed package
+        run: |
+          cmake -S test/package -B build_package -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install"
+          cmake --build build_package --config Release
+      - name: Sample
+        run: ./build_package/${{ runner.os == 'Windows' && 'Release' || '.' }}/simple_test
