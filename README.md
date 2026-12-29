@@ -124,6 +124,24 @@ producer's task is assigned.
 Tasks assigned from inside a running task need no special care; `WaitAllWorkDone()` waits
 for them too. Do not call `WaitAllWorkDone()` from inside a task, it would wait for itself.
 
+### Note: stopping the pool from inside a task ###
+
+A worker thread cannot wait for itself, so a task must not stop the pool it is running on.
+
+- `TerminateGracefully()` and `TerminateImmediately()` throw `std::logic_error`.
+- If the pool is destroyed inside its own task, the program prints a message and aborts. This
+  happens if the task owns the last `std::shared_ptr` to the object that contains the pool.
+
+Tell another thread to stop the pool instead, for example with a `std::promise`.
+
+```cpp
+std::promise<void> stop;
+tpool.AssignTask([&] { stop.set_value(); });
+
+stop.get_future().wait();
+tpool.TerminateImmediately();
+```
+
 ### Test ###
 
 Unit tests use [googletest](https://github.com/google/googletest), which is downloaded by CMake.

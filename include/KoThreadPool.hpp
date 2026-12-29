@@ -43,7 +43,13 @@ class KoThreadPool
 public:
     KoThreadPool() = default;
 
+    // Must not run inside a task of this pool, e.g. because the task owns the last shared_ptr.
     ~KoThreadPool() {
+        if (current_pool_ == this) {
+            // The worker would continue with a destroyed pool. A destructor cannot throw.
+            std::cerr << "KoThreadPool: destroyed inside its own task\n";
+            std::terminate();
+        }
         TerminateGracefully();
     }
 
@@ -191,10 +197,12 @@ public:
     }
 
     // Runs all remaining tasks, then stops the worker threads.
+    // Throws std::logic_error if it is called from inside a task of this pool.
     void TerminateGracefully() { StopWorkers(false); }
 
     // Discards the tasks that have not started yet, then stops the worker threads.
     // Running tasks are always completed.
+    // Throws std::logic_error if it is called from inside a task of this pool.
     void TerminateImmediately() { StopWorkers(true); }
 
     // Blocks until all assigned tasks, including tasks assigned by running tasks, are done.
@@ -219,10 +227,14 @@ public:
     }
 
 private:
+    // The pool that the current thread works for. nullptr if it is not a worker thread.
+    inline static thread_local const KoThreadPool* current_pool_ = nullptr;
+
     std::queue<std::function<void()> > task_queue_;
     mutable std::mutex mutex_;
     std::condition_variable task_condition_;
     std::condition_variable completion_condition_;
+    std::condition_variable stop_condition_;
     std::vector<std::thread> workers_;
 
     bool initialized_ = false;
@@ -232,6 +244,7 @@ private:
     std::size_t active_tasks_ = 0;
     std::size_t idle_workers_ = 0;
     std::size_t completion_waiters_ = 0;
+    std::size_t stop_count_ = 0; // how many times the pool has been stopped
     int num_of_threads_ = -1;
     std::exception_ptr last_task_exception_;
 
@@ -270,6 +283,7 @@ private:
     }
 
     void WorkerThreadRoutine(int index) {
+        current_pool_ = this;
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
             while (!stopping_ && task_queue_.empty()) {
@@ -338,21 +352,42 @@ private:
     }
 
     void StopWorkers(bool discard_pending) {
+        if (current_pool_ == this) {
+            // A worker cannot wait for itself.
+            throw std::logic_error(
+                "KoThreadPool: cannot terminate the pool from inside its own task");
+        }
+        std::queue<std::function<void()> > discarded;
+        bool already_stopping = false;
+        std::size_t stop_count = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!initialized_ && workers_.empty()){
+            if (!initialized_){
                 return;
             }
+            already_stopping = stopping_;
+            stop_count = stop_count_;
             stopping_ = true;
-            discard_pending_ = discard_pending;
-            if (discard_pending_) {
-                while (!task_queue_.empty()){
-                    task_queue_.pop();
-                }
+            if (discard_pending) {
+                discard_pending_ = true;
+                discarded.swap(task_queue_);
             }
         }
         task_condition_.notify_all();
         completion_condition_.notify_all();
+        // Destroy the discarded tasks without mutex_, because a captured object may use the pool
+        // in its destructor. Must be done before waiting, a running task may wait for it.
+        while (!discarded.empty()){
+            discarded.pop();
+        }
+        if (already_stopping) {
+            // Only one thread joins the workers. The others wait until it is done.
+            std::unique_lock<std::mutex> lock(mutex_);
+            stop_condition_.wait(lock, [this, stop_count] {
+                return stop_count_ != stop_count;
+            });
+            return;
+        }
         JoinWorkers();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -361,17 +396,15 @@ private:
             discard_pending_ = false;
             active_tasks_ = 0;
             num_of_threads_ = 0;
+            ++stop_count_;
+            stop_condition_.notify_all();
         }
     }
 
     void JoinWorkers() {
         for (auto& worker : workers_) {
             if (worker.joinable()) {
-                if (worker.get_id() == std::this_thread::get_id()){
-                    worker.detach();
-                } else {
-                    worker.join();
-                }
+                worker.join();
             }
         }
         workers_.clear();

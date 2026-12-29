@@ -724,6 +724,123 @@ TEST(LifecycleTest, AssignTaskFromRunningTaskWhileTerminatingThrows) {
     EXPECT_TRUE(thrown);
 }
 
+TEST(LifecycleTest, TerminateFromRunningTaskThrows) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(2));
+    EXPECT_THROW(pool.SubmitTask([&] { pool.TerminateGracefully(); }).get(), std::logic_error);
+    EXPECT_THROW(pool.SubmitTask([&] { pool.TerminateImmediately(); }).get(), std::logic_error);
+    pool.AssignTask([&] { pool.TerminateGracefully(); });
+    pool.WaitAllWorkDone();
+    EXPECT_TRUE(pool.GetLastTaskException());
+
+    std::atomic<int> count{0};
+    pool.AssignTask([&] { ++count; }); // the pool still works
+    pool.WaitAllWorkDone();
+    EXPECT_EQ(count, 1);
+}
+
+TEST(LifecycleTest, TaskCanTerminateAnotherPool) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    std::atomic<int> count{0};
+    pool.SubmitTask([&] {
+        KoThreadPool other;
+        other.InitThreadPool(2);
+        other.AssignTask([&] { ++count; });
+        other.TerminateGracefully();
+    }).get();
+    EXPECT_EQ(count, 1);
+}
+
+TEST(LifecycleDeathTest, DestroyedInsideTaskAborts) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_DEATH({
+        Gate gate;
+        auto pool = std::make_shared<KoThreadPool>();
+        pool->InitThreadPool(2);
+        pool->AssignTask([&gate, pool] { gate.Wait(); });
+        pool.reset(); // now the task is the last owner
+        gate.Open();
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+    }, "destroyed inside its own task");
+}
+
+TEST(LifecycleTest, SeveralThreadsCanTerminate) {
+    KoThreadPool pool;
+    std::atomic<int> count{0};
+    for (int round = 1; round <= 200; ++round) {
+        ASSERT_TRUE(pool.InitThreadPool(4));
+        for (int i = 0; i < 20; ++i) {
+            pool.AssignTask([&] { ++count; });
+        }
+        std::atomic<int> returned_early{0};
+        std::vector<std::thread> terminators;
+        for (int i = 0; i < 4; ++i) {
+            terminators.emplace_back([&] {
+                pool.TerminateGracefully();
+                if (count != round * 20) {
+                    ++returned_early;
+                }
+            });
+        }
+        for (auto& terminator : terminators) {
+            terminator.join();
+        }
+        ASSERT_EQ(returned_early, 0);
+    }
+}
+
+TEST(LifecycleTest, TerminateImmediatelyWhileTerminatingGracefully) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started, gate;
+    std::atomic<int> pending_done{0};
+    pool.AssignTask([&] {
+        started.Open();
+        gate.Wait();
+    });
+    started.Wait();
+    auto pending = pool.SubmitTask([&] { ++pending_done; });
+    std::thread graceful([&] { pool.TerminateGracefully(); });
+    WaitUntilStopping(pool);
+    std::thread immediate([&] { pool.TerminateImmediately(); });
+    pending.wait(); // ready when the task is discarded
+    gate.Open();
+    graceful.join();
+    immediate.join();
+    EXPECT_EQ(pending_done, 0);
+    EXPECT_THROW(pending.get(), std::future_error);
+}
+
+TEST(LifecycleTest, DiscardedObjectCanUseThePool) {
+    struct UsesPool
+    {
+        UsesPool(KoThreadPool& pool, std::atomic<bool>& destroyed)
+            : pool_(pool), destroyed_(destroyed) {}
+        ~UsesPool() {
+            pool_.ClearLastTaskException();
+            destroyed_ = true;
+        }
+        KoThreadPool& pool_;
+        std::atomic<bool>& destroyed_;
+    };
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started, gate;
+    std::atomic<bool> destroyed{false};
+    pool.AssignTask([&] {
+        started.Open();
+        gate.Wait();
+    });
+    started.Wait();
+    pool.AssignTask([object = std::make_unique<UsesPool>(pool, destroyed)] {});
+    std::thread terminator([&] { pool.TerminateImmediately(); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+    EXPECT_TRUE(destroyed);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Exceptions thrown by tasks
 
