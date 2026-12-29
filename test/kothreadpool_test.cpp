@@ -227,6 +227,98 @@ TEST_F(AssignTaskTest, CapturedObjectIsDestroyedOnce) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// SubmitTask
+
+class SubmitTaskTest : public AssignTaskTest {};
+
+TEST_F(SubmitTaskTest, ReturnsValue) {
+    auto future = pool_.SubmitTask(AddAndReturn, 5);
+    EXPECT_EQ(5, future.get());
+    EXPECT_EQ(5, g_sum);
+}
+
+TEST_F(SubmitTaskTest, VoidFunction) {
+    std::future<void> future = pool_.SubmitTask(AddTen);
+    future.get();
+    EXPECT_EQ(10, g_sum);
+}
+
+TEST_F(SubmitTaskTest, MemberFunction) {
+    const std::string text = "hello";
+    EXPECT_EQ(5u, pool_.SubmitTask(&std::string::length, &text).get());
+}
+
+TEST_F(SubmitTaskTest, StdRefAndReturnedReference) {
+    int value = 0;
+    pool_.SubmitTask(SetSeven, std::ref(value)).get();
+    EXPECT_EQ(7, value);
+    int& returned = pool_.SubmitTask([&value]() -> int& { return value; }).get();
+    EXPECT_EQ(&value, &returned);
+}
+
+TEST_F(SubmitTaskTest, MoveOnlyArgumentCaptureAndResult) {
+    pool_.SubmitTask(AddPointee, std::make_unique<int>(3)).get();
+    EXPECT_EQ(3, g_sum);
+    auto future = pool_.SubmitTask(
+        [value = std::make_unique<int>(4)]() mutable { return std::move(value); });
+    EXPECT_EQ(4, *future.get());
+}
+
+TEST_F(SubmitTaskTest, ExceptionIsThrownByGet) {
+    auto future = pool_.SubmitTask([]() -> int { throw std::runtime_error("failed"); });
+    EXPECT_THROW(future.get(), std::runtime_error);
+    pool_.WaitAllWorkDone();
+    EXPECT_FALSE(pool_.GetLastTaskException());
+}
+
+TEST_F(SubmitTaskTest, FuturesAreReadyAfterWaitAllWorkDone) {
+    std::vector<std::future<int>> futures;
+    for (int i = 0; i < 1000; ++i) {
+        futures.push_back(pool_.SubmitTask([i] { return i; }));
+    }
+    pool_.WaitAllWorkDone();
+    for (int i = 0; i < 1000; ++i) {
+        ASSERT_EQ(std::future_status::ready, futures[i].wait_for(std::chrono::seconds(0)));
+        EXPECT_EQ(i, futures[i].get());
+    }
+}
+
+TEST_F(SubmitTaskTest, CapturedObjectIsDestroyedBeforeFutureIsRead) {
+    auto captured = std::make_shared<int>(1);
+    auto future = pool_.SubmitTask([captured] { return *captured; });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(1, captured.use_count());
+    EXPECT_EQ(1, future.get());
+}
+
+TEST(SubmitTaskLifecycleTest, DiscardedTaskBreaksThePromise) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started;
+    Gate gate;
+    auto running = pool.SubmitTask([&] {
+        started.Open();
+        gate.Wait();
+        return 1;
+    });
+    started.Wait();
+    auto discarded = pool.SubmitTask([] { return 2; });
+
+    std::thread terminator([&pool] { pool.TerminateImmediately(); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+
+    EXPECT_EQ(1, running.get());
+    EXPECT_THROW(discarded.get(), std::future_error);
+}
+
+TEST(SubmitTaskLifecycleTest, InactivePoolThrows) {
+    KoThreadPool pool;
+    EXPECT_THROW((void)pool.SubmitTask([] { return 1; }), std::logic_error);
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // AssignLoop
 
 class AssignLoopTest : public AssignTaskTest {};

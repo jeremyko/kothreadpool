@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -125,6 +126,34 @@ public:
                                              std::forward<Args>(args)...)]() mutable {
             std::apply(std::move(func), std::move(params));
         });
+    }
+
+    // Like AssignTask(), but returns a std::future for the return value of func.
+    // If func throws, get() of the future throws the same exception. If the task is discarded by
+    // TerminateImmediately(), get() throws std::future_error.
+    // Do not wait for the future inside another task : if all workers wait, no task can run.
+    template <typename Func, typename... Args>
+    [[nodiscard]] auto SubmitTask(Func&& func, Args&&... args)
+        -> std::future<std::invoke_result_t<std::decay_t<Func>, std::decay_t<Args>...>> {
+        using Result = std::invoke_result_t<std::decay_t<Func>, std::decay_t<Args>...>;
+        // shared_ptr, because std::function needs a callable that can be copied.
+        auto promise = std::make_shared<std::promise<Result>>();
+        auto future = promise->get_future();
+        AssignTask([promise = std::move(promise),
+                    func = std::decay_t<Func>(std::forward<Func>(func)),
+                    params = std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...)]() mutable {
+            try {
+                if constexpr (std::is_void_v<Result>) {
+                    std::apply(std::move(func), std::move(params));
+                    promise->set_value();
+                } else {
+                    promise->set_value(std::apply(std::move(func), std::move(params)));
+                }
+            } catch (...) {
+                promise->set_exception(std::current_exception());
+            }
+        });
+        return future;
     }
 
     // Runs func(i) for every i in begin <= i < end.

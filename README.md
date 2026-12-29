@@ -19,6 +19,7 @@ FIFO queue, and each idle worker takes the next one.
 
   Arguments are copied or moved, like `std::thread`. Use `std::ref()` to pass a reference.
   Use a lambda for overloaded functions.
+- **Return values** : `SubmitTask(func, 1, 2)` returns a `std::future` for the result of the task.
 - **Loops** : `AssignLoop(begin, end, func)` runs `func(i)` for every index on several threads.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
   including tasks assigned by running tasks.
@@ -26,9 +27,6 @@ FIFO queue, and each idle worker takes the next one.
   `TerminateImmediately()` discards the tasks that have not started yet. Running tasks are always completed.
 - **Exception safe workers** : an exception thrown by a task does not stop the worker.
   The last one is available through `GetLastTaskException()`.
-
-Tasks do not return a value. If you need a result, store it from inside the task or use
-`std::promise`.
 
 ### Usage ###
 
@@ -63,7 +61,23 @@ int main() {
 ```
 
 It prints 3, 12 and 5. The order may change, because the tasks run at the same time.
-See the [sample](sample/simple_test.cpp) directory for more.
+See [simple_test.cpp](sample/simple_test.cpp) for a complete example.
+
+### Return values ###
+
+Use `SubmitTask()` instead of `AssignTask()` if you need the result of a task. The arguments are the same.
+
+```cpp
+int Add(int a, int b) { return a + b; }
+
+std::future<int> sum = tpool.SubmitTask(Add, 1, 2);
+std::cout << sum.get();  // waits until the task is done, and prints 3
+```
+
+- If the task throws an exception, `get()` throws it. `GetLastTaskException()` does not return it.
+- If the task is discarded by `TerminateImmediately()`, `get()` throws `std::future_error`.
+- Do not call `get()` inside another task. If all workers wait, no task can run any more.
+- A future costs some extra time. If you do not need the result, use `AssignTask()`.
 
 ### Loops ###
 
