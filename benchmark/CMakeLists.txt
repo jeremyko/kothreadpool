@@ -6,10 +6,6 @@ set(KOTHREADPOOL_BENCHMARK_ADAPTER "${CMAKE_CURRENT_SOURCE_DIR}/pool_adapter.hpp
 set(KOTHREADPOOL_BENCHMARK_INCLUDE_DIRS "" CACHE STRING "Additional include directories")
 set(KOTHREADPOOL_BENCHMARK_CXX_STANDARD 17 CACHE STRING "C++ standard of the benchmark")
 
-if(MSVC)
-  # The top level CMakeLists.txt sets /O3, which MSVC ignores.
-  set(CMAKE_CXX_FLAGS_RELEASE "/MT /O2 /DNDEBUG")
-endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 include(FetchContent)
