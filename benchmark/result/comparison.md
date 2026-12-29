@@ -46,8 +46,8 @@ The pools have 8 threads unless noted otherwise.
 | 20,000 short tasks (1.3 us) | 6.89 | 7.23 | 8.77 | **4.96** |
 | 500 long tasks (130 us) | **8.68** | **8.77** | **8.80** | **8.67** |
 | 10,000 prime number tests | **6.12** | 6.54 | 7.13 | **6.29** |
-| 20,000 tasks, 64 bytes captured, 1 thread | 6.04 | **2.35** | 12.7 | 11.7 |
-| 20,000 tasks, 64 bytes captured | 6.38 | **5.18** | 11.2 | 16.9 - 21.5 |
+| 20,000 tasks, each lambda captures 64 bytes by value, 1 thread | 6.04 | **2.35** | 12.7 | 11.7 |
+| 20,000 tasks, each lambda captures 64 bytes by value | 6.38 | **5.18** | 11.2 | 16.9 - 21.5 |
 | 8 tasks (130 us) to an idle pool | 0.33 | **0.31** | **0.30** | **0.31** |
 | 100,000 empty tasks | **9.10** | 18.7 - 22.6 | 41.7 | ~ 91.9 |
 
@@ -58,8 +58,8 @@ The pools have 8 threads unless noted otherwise.
 | 20,000 short tasks (1.3 us) | 7.77 | 344.8 | ~ 94.7 - 138.1 | **5.77** |
 | 500 long tasks (130 us) | **9.18** | **9.41** | 10.3 | 9.54 |
 | 10,000 prime number tests | **6.41** | 173.9 | ~ 12.5 | 7.05 |
-| 20,000 tasks, 64 bytes captured, 1 thread | 5.91 | **2.26** | 10.5 | 7.72 |
-| 20,000 tasks, 64 bytes captured | **5.38** | 334.1 | 258.0 | 236.1 |
+| 20,000 tasks, each lambda captures 64 bytes by value, 1 thread | 5.91 | **2.26** | 10.5 | 7.72 |
+| 20,000 tasks, each lambda captures 64 bytes by value | **5.38** | 334.1 | 258.0 | 236.1 |
 | 8 tasks (130 us) to an idle pool | 0.52 | **0.40** | 0.43 | **0.41** |
 | 100,000 empty tasks | **10.4** | 1,736.6 | 994.5 | 1,264.4 |
 
