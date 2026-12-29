@@ -127,6 +127,40 @@ public:
         });
     }
 
+    // Runs func(i) for every i in begin <= i < end.
+    // The range is divided into blocks, and each block is one task. This is much faster than
+    // one task for each i if func is short. By default there are 16 blocks for each worker
+    // thread, so that the work is shared well even if some calls of func take longer.
+    // All blocks share one copy of func, and it is called by several threads at the same time.
+    // If func throws, the other iterations still run.
+    template <typename Func>
+    void AssignLoop(std::size_t begin, std::size_t end, Func&& func,
+                    std::size_t num_of_blocks = 0) {
+        if (begin >= end) {
+            return;
+        }
+        if (num_of_blocks == 0) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // If the pool is inactive, EnqueueTask() throws.
+            num_of_blocks = num_of_threads_ > 0 ? static_cast<std::size_t>(num_of_threads_) * 16 : 1;
+        }
+        const std::size_t count = end - begin;
+        if (num_of_blocks > count) {
+            num_of_blocks = count;
+        }
+        const auto shared = std::make_shared<const std::decay_t<Func>>(std::forward<Func>(func));
+        std::size_t block_begin = begin;
+        for (std::size_t block = 0; block < num_of_blocks; ++block) {
+            // The first blocks take one more if the range cannot be divided evenly.
+            const std::size_t block_end = block_begin + count / num_of_blocks +
+                                          (block < count % num_of_blocks ? 1 : 0);
+            EnqueueTask([shared, block_begin, block_end] {
+                RunBlock(*shared, block_begin, block_end);
+            });
+            block_begin = block_end;
+        }
+    }
+
     // Runs all remaining tasks, then stops the worker threads.
     void TerminateGracefully() { StopWorkers(false); }
 
@@ -256,6 +290,21 @@ private:
             if (completion_waiters_ > 0 && IsAllWorkDone()) {
                 completion_condition_.notify_all();
             }
+        }
+    }
+
+    template <typename Func>
+    static void RunBlock(const Func& func, std::size_t begin, std::size_t end) {
+        std::exception_ptr exception;
+        for (std::size_t i = begin; i < end; ++i) {
+            try {
+                func(i);
+            } catch (...) {
+                exception = std::current_exception();
+            }
+        }
+        if (exception) {
+            std::rethrow_exception(exception);
         }
     }
 

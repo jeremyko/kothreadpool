@@ -227,6 +227,113 @@ TEST_F(AssignTaskTest, CapturedObjectIsDestroyedOnce) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// AssignLoop
+
+class AssignLoopTest : public AssignTaskTest {};
+
+TEST_F(AssignLoopTest, EveryIndexRunsExactlyOnce) {
+    for (std::size_t count : {1, 2, 7, 63, 64, 65, 1000}) {
+        for (std::size_t blocks : {0, 1, 3, 64, 5000}) { // 0 : default
+            std::vector<std::atomic<int>> runs(count + 20);
+            pool_.AssignLoop(10, 10 + count, [&](std::size_t i) { ++runs[i]; }, blocks);
+            pool_.WaitAllWorkDone();
+            for (std::size_t i = 0; i < runs.size(); ++i) {
+                const int expected = (i >= 10 && i < 10 + count) ? 1 : 0;
+                ASSERT_EQ(runs[i], expected) << "count " << count << " blocks " << blocks
+                                             << " index " << i;
+            }
+        }
+    }
+}
+
+TEST_F(AssignLoopTest, EmptyRangeDoesNothing) {
+    std::atomic<int> count{0};
+    pool_.AssignLoop(0, 0, [&](std::size_t) { ++count; });
+    pool_.AssignLoop(5, 5, [&](std::size_t) { ++count; }, 3);
+    pool_.AssignLoop(5, 4, [&](std::size_t) { ++count; });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(count, 0);
+}
+
+TEST_F(AssignLoopTest, MoveOnlyCaptureIsShared) {
+    std::atomic<int> sum{0};
+    pool_.AssignLoop(0, 100, [&sum, value = std::make_unique<int>(3)](std::size_t) {
+        sum += *value;
+    });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(sum, 300);
+}
+
+TEST_F(AssignLoopTest, CapturedObjectIsDestroyedBeforeWaitReturns) {
+    auto object = std::make_shared<int>(1);
+    std::weak_ptr<int> weak = object;
+    pool_.AssignLoop(0, 100, [object = std::move(object)](std::size_t) {});
+    pool_.WaitAllWorkDone();
+    EXPECT_TRUE(weak.expired());
+}
+
+TEST_F(AssignLoopTest, FromRunningTask) {
+    std::atomic<int> count{0};
+    pool_.AssignTask([&] {
+        pool_.AssignLoop(0, 1000, [&](std::size_t) { ++count; });
+    });
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(count, 1000);
+}
+
+TEST_F(AssignLoopTest, OtherIterationsRunAfterException) {
+    std::atomic<int> count{0};
+    pool_.AssignLoop(0, 100, [&](std::size_t i) {
+        if (i == 30) {
+            throw std::runtime_error("30");
+        }
+        ++count;
+    }, 2);
+    pool_.WaitAllWorkDone();
+    EXPECT_EQ(count, 99);
+    EXPECT_EQ(ExceptionMessage(pool_.GetLastTaskException()), "30");
+}
+
+TEST_F(AssignLoopTest, InactivePoolThrows) {
+    KoThreadPool pool;
+    EXPECT_THROW(pool.AssignLoop(0, 10, [](std::size_t) {}), std::logic_error);
+    pool_.TerminateGracefully();
+    EXPECT_THROW(pool_.AssignLoop(0, 10, [](std::size_t) {}), std::logic_error);
+}
+
+TEST(AssignLoopSingleThreadTest, KeepsOrder) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    std::vector<std::size_t> order;
+    pool.AssignLoop(0, 1000, [&](std::size_t i) { order.push_back(i); });
+    pool.WaitAllWorkDone();
+    std::vector<std::size_t> expected(1000);
+    std::iota(expected.begin(), expected.end(), std::size_t{0});
+    EXPECT_EQ(order, expected);
+}
+
+TEST(AssignLoopSingleThreadTest, TerminateImmediatelyCompletesTheRunningBlock) {
+    KoThreadPool pool;
+    ASSERT_TRUE(pool.InitThreadPool(1));
+    Gate started;
+    Gate gate;
+    std::atomic<int> count{0};
+    pool.AssignLoop(0, 100, [&](std::size_t i) {
+        if (i == 0) {
+            started.Open();
+            gate.Wait();
+        }
+        ++count;
+    }, 10);
+    started.Wait();
+    std::thread terminator([&] { pool.TerminateImmediately(); });
+    WaitUntilStopping(pool);
+    gate.Open();
+    terminator.join();
+    EXPECT_EQ(count, 10); // the other 9 blocks are discarded
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // WaitAllWorkDone
 
 TEST(WaitTest, ReturnsWhenNothingIsAssigned) {

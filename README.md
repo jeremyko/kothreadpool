@@ -19,6 +19,7 @@ FIFO queue, and each idle worker takes the next one.
 
   Arguments are copied or moved, like `std::thread`. Use `std::ref()` to pass a reference.
   Use a lambda for overloaded functions.
+- **Loops** : `AssignLoop(begin, end, func)` runs `func(i)` for every index on several threads.
 - **Wait for completion** : `WaitAllWorkDone()` blocks until all assigned tasks are done,
   including tasks assigned by running tasks.
 - **Two ways to stop** : `TerminateGracefully()` runs all remaining tasks first,
@@ -63,6 +64,29 @@ int main() {
 
 It prints 3, 12 and 5. The order may change, because the tasks run at the same time.
 See the [sample](sample/simple_test.cpp) directory for more.
+
+### Loops ###
+
+Use `AssignLoop()` to do the same work for every element of an array or a list.
+
+```cpp
+std::vector<double> result(values.size());
+
+// calls the lambda with i = 0, 1, ... values.size() - 1
+tpool.AssignLoop(0, values.size(), [&](std::size_t i) {
+    result[i] = Calculate(values[i]);
+});
+tpool.WaitAllWorkDone();
+```
+
+The range is divided into blocks, and each block is one task. If the work for one element is short,
+this is much faster than calling `AssignTask()` for every element. The default is 16 blocks for each
+worker thread. To use another number, pass it as the last argument : `AssignLoop(0, n, func, 64)`.
+
+- Several threads call the function at the same time. Do not write to the same variable without
+  a lock or `std::atomic`.
+- If the function throws an exception, the other elements are still processed.
+- `TerminateImmediately()` completes the blocks that are already running.
 
 ### Note: assigning tasks from another thread ###
 
