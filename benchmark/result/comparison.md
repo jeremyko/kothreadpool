@@ -7,14 +7,17 @@ unless noted otherwise. The conclusions are in [Summary](#summary).
 
 | | Windows | Linux |
 |:--|:--|:--|
-| CPU | Intel Core i7-9700, 3.00 GHz, 8 cores, 8 threads | same machine |
-| Memory | 32 GB | 16 GB assigned to WSL2 |
-| OS | Windows 11 26H2 (build 26300) | Ubuntu 22.04.5 on **WSL2**, kernel 6.18.58.1 |
-| Compiler | MSVC 19.52, `/O2 /DNDEBUG /MT /EHsc` | GCC 11.4.0, `-O3 -DNDEBUG -pthread` |
+| CPU | Intel Core i7-9700, 3.00 GHz, 8 cores, 8 threads | Intel Core i7-3615QM, 2.30 GHz, 4 cores, 8 threads |
+| Memory | 32 GB | 16 GB |
+| OS | Windows 11 26H2 (build 26300) | Linux Mint 22.3, kernel 6.8.0 |
+| Compiler | MSVC 19.52, `/O2 /DNDEBUG /MT /EHsc` | GCC 13.3.0, `-O3 -DNDEBUG -pthread` |
+
+These are two different machines, so compare the libraries within one table, not Windows with Linux.
+On the Linux machine 8 worker threads share 4 cores. It ran with the default CPU governor `schedutil`.
 
 | library | version | C++ | assign | code |
 |:--|:--|:--|:--|:--|
-| KoThreadPool | c0cdbea | 17 | `AssignTask` | [pool_adapter.hpp](../pool_adapter.hpp) |
+| KoThreadPool | c0cdbea (Windows), a016efa (Linux) | 17 | `AssignTask` | [pool_adapter.hpp](../pool_adapter.hpp) |
 | [BS::thread_pool](https://github.com/bshoshany/thread-pool) | 5.1.0 | 17 | `detach_task` | [bs_adapter.hpp](../comparison/bs_adapter.hpp) |
 | [task-thread-pool](https://github.com/alugowski/task-thread-pool) | 1.0.10 | 17 | `submit_detach` | [task_thread_pool_adapter.hpp](../comparison/task_thread_pool_adapter.hpp) |
 | [dp::thread_pool](https://github.com/ptsouchlos/thread-pool) | 3599e0f | 20 (required) | `enqueue_detach` | [dp_adapter.hpp](../comparison/dp_adapter.hpp) |
@@ -23,7 +26,8 @@ unless noted otherwise. The conclusions are in [Summary](#summary).
 - BS::thread_pool was compiled as C++17, because it is much slower as C++20 on Windows.
 - The time is from the first assignment until all tasks are done. Creating the pool is not included.
 - Short tasks, long tasks, primes and empty tasks : [benchmark.cpp](../benchmark.cpp) with nanobench
-  4.3.11, the average of 2 runs. See "Benchmark" in [README.md](../../README.md) for how to run it.
+  4.3.11, the average of 2 runs on Windows and 3 runs on Linux. See "Benchmark" in
+  [README.md](../../README.md) for how to run it.
 - Captures and idle pool : [capture_and_idle.cpp](../comparison/capture_and_idle.cpp), the average of
   3 runs.
 
@@ -51,43 +55,47 @@ The pools have 8 threads unless noted otherwise.
 | 8 tasks (130 us) to an idle pool | 0.33 | **0.31** | **0.30** | **0.31** |
 | 100,000 empty tasks | **9.10** | 18.7 - 22.6 | 41.7 | ~ 91.9 |
 
-### Linux (WSL2)
+### Linux
+
+The same tasks take longer on this machine : a short task 1.9 us, a long task 190 us.
 
 | tasks | KoThreadPool | BS::thread_pool | task-thread-pool | dp::thread_pool |
 |:--|--:|--:|--:|--:|
-| 20,000 short tasks (1.3 us) | 7.77 | 344.8 | ~ 94.7 - 138.1 | **5.77** |
-| 500 long tasks (130 us) | **9.18** | **9.41** | 10.3 | 9.54 |
-| 10,000 prime number tests | **6.41** | 173.9 | ~ 12.5 | 7.05 |
-| 20,000 tasks, each lambda captures 64 bytes by value, 1 thread | 5.91 | **2.26** | 10.5 | 7.72 |
-| 20,000 tasks, each lambda captures 64 bytes by value | **5.38** | 334.1 | 258.0 | 236.1 |
-| 8 tasks (130 us) to an idle pool | 0.52 | **0.40** | 0.43 | **0.41** |
-| 100,000 empty tasks | **10.4** | 1,736.6 | 994.5 | 1,264.4 |
+| 20,000 short tasks (1.9 us) | 9.13 | ~ 47.6 | 22.6 | **7.54** |
+| 20,000 short tasks (1.9 us), 4 threads | **11.6** | 13.5 | 30.1 | **11.5** |
+| 500 long tasks (190 us) | **14.5** | **14.7** | 15.2 | **14.6** |
+| 10,000 prime number tests | **18.3** | 19.2 | 21.4 | **18.5** |
+| 20,000 tasks, each lambda captures 64 bytes by value, 1 thread | 8.06 | **4.89** | 28.3 | 11.3 |
+| 20,000 tasks, each lambda captures 64 bytes by value | **8.90** | 53.3 | 41.5 | 29.4 |
+| 8 tasks (190 us) to an idle pool | 1.01 | 0.59 - 0.81 | **0.67** | 0.88 |
+| 100,000 empty tasks | **29.9** | 260.7 | 195.6 | 132.9 |
 
 ### How stable are the results?
 
-On WSL2 the same program can be fast in one run and very slow in another. Here the 20,000 short tasks
-were measured 70 times for each library with [distribution.cpp](../comparison/distribution.cpp).
-On Windows no library needed more than 50 ms.
+The 20,000 short tasks were measured 70 times for each library on Linux with
+[distribution.cpp](../comparison/distribution.cpp).
 
-| WSL2, 8 threads | fastest | median | slowest | over 50 ms |
+| Linux, 8 threads | fastest | median | slowest | slowest / fastest |
 |:--|--:|--:|--:|--:|
-| KoThreadPool | 6.91 | 7.84 | 9.50 | 0% |
-| BS::thread_pool | 311.0 | 334.2 | 375.4 | 100% |
-| task-thread-pool | 15.1 | 139.5 | 259.7 | 94% |
-| dp::thread_pool | 4.62 | 5.26 | 235.1 | 26% |
+| KoThreadPool | 9.25 | 9.81 | 12.5 | 1.4 |
+| BS::thread_pool | 31.2 | 49.7 | 62.4 | 2.0 |
+| task-thread-pool | 19.4 | 21.6 | 23.0 | 1.2 |
+| dp::thread_pool | 6.65 | 7.28 | 9.08 | 1.4 |
+
+Only BS::thread_pool varies much. With 4 threads it is as stable as the others, 12.2 to 14.0 ms.
 
 ### Assigning many tasks at once
 
 These are the 20,000 short tasks again, but they are assigned with one call. The numbers are the average
-of 3 runs of [bulk.cpp](../comparison/bulk.cpp). `AssignLoop` was added after the version of KoThreadPool
-in the table above. The rest of the pool is the same.
+of 3 runs of [bulk.cpp](../comparison/bulk.cpp). `AssignLoop` was added in a016efa. The rest of the pool
+is the same as in c0cdbea.
 
-| 8 threads | Windows | WSL2 |
+| 8 threads | Windows | Linux |
 |:--|--:|--:|
-| KoThreadPool `AssignTask`, one by one | 6.76 | 7.38 |
-| KoThreadPool `AssignLoop`, 64 blocks | **4.03** | **3.93** |
-| BS::thread_pool `detach_bulk` | 5.53 | 5.05 |
-| BS::thread_pool `detach_loop`, 64 blocks | **3.95** | **3.98** |
+| KoThreadPool `AssignTask`, one by one | 6.76 | 9.77 |
+| KoThreadPool `AssignLoop`, 64 blocks | **4.03** | **6.10** |
+| BS::thread_pool `detach_bulk` | 5.53 | 7.33 |
+| BS::thread_pool `detach_loop`, 64 blocks | **3.95** | 6.35 |
 
 `AssignLoop` and `detach_loop` are the fastest because they combine the 20,000 tasks into 64 larger ones.
 The calculation is the same, but there is much less work for the queue and the locks. With `detach_bulk`
@@ -97,59 +105,61 @@ there are still 20,000 tasks in the queue. task-thread-pool and dp::thread_pool 
 
 **With tasks that do real work, KoThreadPool is about as fast as the fastest library, except with short
 tasks and several threads, where dp::thread_pool is faster.** It is not the fastest library in every
-situation. Its strength is that it stays stable, also on WSL2, where the other libraries can become very
-slow with small tasks.
+situation. Its strength is the low cost of small tasks that are assigned one by one.
 
 ### Results by the length of a task
 
 - **100 us or more** : the speed of the library hardly matters. On Windows all four are within 3%, and on
-  WSL2 the slowest one needs about 12% more time than the fastest one.
-- **About 1 us** : dp::thread_pool is about 1.4 times faster than KoThreadPool with 8 threads. It has one
-  queue for each worker. In KoThreadPool all workers share one queue and one lock. On Windows
-  KoThreadPool and BS::thread_pool are close to each other.
+  Linux the slowest one needs about 5% more time than the fastest one.
+- **1 to 2 us** : with 8 threads dp::thread_pool is about 1.4 times faster than KoThreadPool on Windows and
+  1.2 times on Linux. It has one queue for each worker. In KoThreadPool all workers share one queue and
+  one lock. With 4 threads on Linux, one for each core, both are equally fast. On Windows
+  BS::thread_pool is close to KoThreadPool. On Linux it is about 1.2 times slower with 4 threads and
+  about 5 times slower with 8 threads.
 - **Empty tasks** : KoThreadPool is the fastest, but this shows only the cost of the pool itself and is
   not a ranking for real programs. dp::thread_pool is about 10 times slower than KoThreadPool here on
-  Windows, and still faster as soon as a task takes 1.3 us. The difference between KoThreadPool and
-  BS::thread_pool on Windows is only about 0.12 us per task.
+  Windows and 4 times on Linux, and still faster with short tasks and 8 threads. The difference between
+  KoThreadPool and BS::thread_pool on Windows is only about 0.12 us per task.
 
 ### Where KoThreadPool is strong
 
-- **Stable speed** : on WSL2 all 70 measurements of the short tasks were between 6.9 and 9.5 ms.
-  BS::thread_pool needed more than 50 ms every time, task-thread-pool in 94% and dp::thread_pool in 26%
-  of the measurements.
-- **Why** : waking a sleeping thread is expensive on WSL2, about 13.5 us per call on this machine. A pool
-  that wakes a worker for every small task spends most of its time on that. KoThreadPool wakes only one
-  worker at a time, and does not wake another one while that is in progress.
+- **Small tasks assigned one by one** : an empty task costs about 0.1 us on Windows and 0.3 us on Linux with
+  8 threads. With the short tasks on Linux, BS::thread_pool needs about 5 times and task-thread-pool about
+  2.5 times as long as KoThreadPool.
+- **Why** : waking a sleeping thread is expensive, about 3.5 us per `notify_one()` call on the Linux machine.
+  KoThreadPool wakes only one worker at a time, and does not wake another one while that is in progress.
+  BS::thread_pool and task-thread-pool call `notify_one()` for every task. This is the likely reason, it was
+  not confirmed with a profiler.
 - **Loops** : `AssignLoop` is about 1.7 times faster than `AssignTask` for each element on Windows, and
-  1.9 times on WSL2. It is as fast as `detach_loop` of BS::thread_pool.
-- **Low cost of the pool itself** : an empty task costs about 0.1 us on both systems.
+  1.6 times on Linux. It is about as fast as `detach_loop` of BS::thread_pool.
 
 ### Where KoThreadPool is weak
 
 - **Short tasks with many threads** : dp::thread_pool is faster, see above.
-- **Large captures** : with 64 bytes captured, BS::thread_pool is about 2.6 times faster with 1 thread,
-  and about 1.2 times faster with 8 threads on Windows. The cause was not investigated.
+- **Large captures with 1 thread** : with 64 bytes captured, BS::thread_pool is about 2.6 times faster on
+  Windows and 1.6 times on Linux. With 8 threads it is about 1.2 times faster on Windows, but on Linux
+  KoThreadPool is the fastest. The cause was not investigated.
 - **Assigning many different tasks at once** : there is no function for it. `detach_bulk` of
-  BS::thread_pool is about 1.2 times faster on Windows and 1.5 times faster on WSL2 than `AssignTask`
-  one by one, and it is not slow on WSL2 like `detach_task`.
+  BS::thread_pool is about 1.2 times faster on Windows and 1.3 times faster on Linux than `AssignTask`
+  one by one.
 - **Idle pool** : the workers are woken one after the other, so all of them start a little later. With 8
-  tasks the difference is about 0.03 ms on Windows and 0.12 ms on WSL2.
+  tasks the difference is about 0.03 ms on Windows and 0.34 ms on Linux.
 
 ### Which one to choose
 
 | what you need | library |
 |:--|:--|
-| Stable speed with small tasks assigned one by one, also on WSL2 | KoThreadPool |
-| The highest speed for short tasks with many threads | dp::thread_pool (sometimes much slower on WSL2) |
+| Short tasks assigned one by one, with C++17 | KoThreadPool |
+| The highest speed for short tasks with many threads | dp::thread_pool (C++20 is required) |
 | The same work for every element of an array | KoThreadPool `AssignLoop` or BS::thread_pool `detach_loop` |
-| Assigning many different tasks at once, large captures | BS::thread_pool |
+| Assigning many different tasks at once | BS::thread_pool `detach_bulk` |
+| Large captures with 1 thread | BS::thread_pool |
 | Tasks of 100 us or more | Choose by features, not by speed |
 
 Features are not compared here. For example, the other three libraries can return a `std::future`.
 
 ### Before you use these numbers
 
-- Only one machine was measured. Do not read differences of about 10% as a ranking.
-- Native Linux was not measured. Do not expect the very large differences of WSL2 there.
+- Only one machine was measured for each system. Do not read differences of about 10% as a ranking.
 - The results change with the length of your tasks and the number of threads. Measure with your own
   tasks if the speed is important.
