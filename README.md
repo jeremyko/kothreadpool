@@ -131,6 +131,9 @@ One op assigns all tasks of the benchmark and waits until all of them are done, 
 `ms/op` is better. Creating the pool is not included. `:wavy_dash:` marks an unstable result
 (`err%` over 5%).
 
+Results compared with other thread pools :
+[comparison.md](benchmark/result/comparison.md)
+
 #### Run the benchmark
 
 CMake 3.14 or later is required. nanobench is downloaded by CMake.
