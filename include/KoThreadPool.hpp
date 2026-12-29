@@ -138,9 +138,11 @@ public:
     // Must not be called from inside a task.
     void WaitAllWorkDone() {
         std::unique_lock<std::mutex> lock(mutex_);
+        ++completion_waiters_;
         completion_condition_.wait(lock, [this] {
             return IsAllWorkDone();
         });
+        --completion_waiters_;
     }
 
     std::exception_ptr GetLastTaskException() const {
@@ -163,7 +165,10 @@ private:
     bool initialized_ = false;
     bool stopping_ = false;
     bool discard_pending_ = false;
+    bool wake_pending_ = false;
     std::size_t active_tasks_ = 0;
+    std::size_t idle_workers_ = 0;
+    std::size_t completion_waiters_ = 0;
     int num_of_threads_ = -1;
     std::exception_ptr last_task_exception_;
 
@@ -172,8 +177,21 @@ private:
         return task_queue_.empty() && active_tasks_ == 0;
     }
 
+    // Waking a thread is expensive, so only one worker is woken at a time.
+    // The woken worker wakes the next one if there are still tasks.
+    // mutex_ must be held. If this returns true, the caller must call
+    // task_condition_.notify_one().
+    bool NeedToWakeWorker() {
+        if (wake_pending_ || idle_workers_ == 0 || task_queue_.empty()) {
+            return false;
+        }
+        wake_pending_ = true;
+        return true;
+    }
+
     template <typename Task>
     void EnqueueTask(Task&& task) {
+        bool wake_worker = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!initialized_ || stopping_) {
@@ -181,50 +199,61 @@ private:
                     "KoThreadPool: cannot assign task to an inactive pool");
             }
             task_queue_.emplace(std::forward<Task>(task));
+            wake_worker = NeedToWakeWorker();
         }
-        task_condition_.notify_one();
+        if (wake_worker) {
+            task_condition_.notify_one();
+        }
     }
 
     void WorkerThreadRoutine(int index) {
+        std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
-            std::function<void()> task;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                task_condition_.wait(lock, [this] {
-                    return stopping_ || !task_queue_.empty();
-                });
-
-                if (discard_pending_){
-                    return;
-                }
-                if (task_queue_.empty()) {
-                    if (stopping_) {
-                        return;
-                    }
-                    continue;
-                }
-                task = std::move(task_queue_.front());
-                task_queue_.pop();
-                ++active_tasks_;
+            while (!stopping_ && task_queue_.empty()) {
+                ++idle_workers_;
+                task_condition_.wait(lock);
+                --idle_workers_;
+                // Must be reset on every wake-up, even if there is no task left.
+                // Otherwise no worker would be woken any more.
+                wake_pending_ = false;
             }
 
+            if (discard_pending_){
+                return;
+            }
+            if (task_queue_.empty()) {
+                if (stopping_) {
+                    return;
+                }
+                continue;
+            }
+            std::function<void()> task = std::move(task_queue_.front());
+            task_queue_.pop();
+            ++active_tasks_;
+            const bool wake_worker = NeedToWakeWorker();
+            lock.unlock();
+
+            if (wake_worker) {
+                task_condition_.notify_one();
+            }
+
+            std::exception_ptr exception;
             try {
                 task();
             } catch (...) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                last_task_exception_ = std::current_exception();
+                exception = std::current_exception();
             }
 
             // Destroy captured objects before the task is counted as done.
             task = nullptr;
 
-            bool all_done = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                --active_tasks_;
-                all_done = IsAllWorkDone();
+            // Stays locked until the next task is taken.
+            lock.lock();
+            if (exception) {
+                last_task_exception_ = std::move(exception);
             }
-            if (all_done) {
+            --active_tasks_;
+            if (completion_waiters_ > 0 && IsAllWorkDone()) {
                 completion_condition_.notify_all();
             }
         }
