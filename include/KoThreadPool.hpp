@@ -75,39 +75,32 @@ public:
             return false;
         }
 
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (initialized_ || stopping_ || !workers_.empty()){
-                return false;
-            }
-            initialized_ = true;
-            stopping_ = false;
-            discard_pending_ = false;
-            active_tasks_ = 0;
-            num_of_threads_ = thread_count;
+        // Held until all workers are created. Otherwise another thread could stop the pool halfway.
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (initialized_ || stopping_ || !workers_.empty()){
+            return false;
         }
+        initialized_ = true;
+        stopping_ = false;
+        discard_pending_ = false;
+        active_tasks_ = 0;
+        num_of_threads_ = thread_count;
 
         try {
             for (int i = 0; i < thread_count; ++i) {
                 workers_.emplace_back(&KoThreadPool::WorkerThreadRoutine, this, i);
             }
         } catch (...) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                stopping_ = true;
-                discard_pending_ = true;
-                initialized_ = false;
-                while (!task_queue_.empty())
-                    task_queue_.pop();
-            }
+            stopping_ = true;
+            discard_pending_ = true;
+            initialized_ = false;
+            lock.unlock();
             task_condition_.notify_all();
             JoinWorkers();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                stopping_ = false;
-                discard_pending_ = false;
-                num_of_threads_ = 0;
-            }
+            lock.lock();
+            stopping_ = false;
+            discard_pending_ = false;
+            num_of_threads_ = 0;
             return false;
         }
         return true;
@@ -205,6 +198,8 @@ public:
     // Discards the tasks that have not started yet, then stops the worker threads.
     // Running tasks are always completed.
     // Throws std::logic_error if it is called from inside a task of this pool.
+    // If the destructor of a discarded task stops this pool again, that inner call returns
+    // before the worker threads are stopped.
     void TerminateImmediately() { StopWorkers(true); }
 
     // Blocks until all assigned tasks, including tasks assigned by running tasks, are done.
@@ -246,6 +241,7 @@ private:
     std::size_t active_tasks_ = 0;
     std::size_t idle_workers_ = 0;
     std::size_t completion_waiters_ = 0;
+    std::thread::id stopping_thread_; // the thread that joins the workers. Valid while stopping_
     std::size_t stop_count_ = 0; // how many times the pool has been stopped
     int num_of_threads_ = -1;
     std::exception_ptr last_task_exception_;
@@ -361,6 +357,7 @@ private:
         }
         std::queue<std::function<void()> > discarded;
         bool already_stopping = false;
+        bool called_while_discarding = false;
         std::size_t stop_count = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -369,6 +366,11 @@ private:
             }
             already_stopping = stopping_;
             stop_count = stop_count_;
+            if (!already_stopping) {
+                stopping_thread_ = std::this_thread::get_id();
+            } else if (stopping_thread_ == std::this_thread::get_id()) {
+                called_while_discarding = true;
+            }
             stopping_ = true;
             if (discard_pending) {
                 discard_pending_ = true;
@@ -381,6 +383,10 @@ private:
         // in its destructor. Must be done before waiting, a running task may wait for it.
         while (!discarded.empty()){
             discarded.pop();
+        }
+        if (called_while_discarding) {
+            // A discarded object stops the pool in its destructor. The outer call joins the workers.
+            return;
         }
         if (already_stopping) {
             // Only one thread joins the workers. The others wait until it is done.

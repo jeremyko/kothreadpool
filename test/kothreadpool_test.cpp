@@ -1089,6 +1089,62 @@ TEST(LifecycleTest, DiscardedObjectCanUseThePool) {
     EXPECT_TRUE(destroyed);
 }
 
+TEST(LifecycleTest, DiscardedObjectCanTerminateThePool) {
+    struct StopsPool
+    {
+        StopsPool(KoThreadPool& pool, bool immediately) : pool_(pool), immediately_(immediately) {}
+        ~StopsPool() {
+            if (immediately_) {
+                pool_.TerminateImmediately();
+            } else {
+                pool_.TerminateGracefully();
+            }
+        }
+        KoThreadPool& pool_;
+        bool immediately_;
+    };
+    KoThreadPool pool;
+    for (bool immediately : {false, true}) {
+        ASSERT_TRUE(pool.InitThreadPool(1));
+        Gate started, gate;
+        std::atomic<bool> running_task_done{false};
+        pool.AssignTask([&] {
+            started.Open();
+            gate.Wait();
+            running_task_done = true;
+        });
+        started.Wait();
+        pool.AssignTask([object = std::make_unique<StopsPool>(pool, immediately)] {});
+        std::thread terminator([&] {
+            pool.TerminateImmediately(); // hangs if it waits for itself
+            EXPECT_TRUE(running_task_done);
+        });
+        WaitUntilStopping(pool);
+        gate.Open();
+        terminator.join();
+    }
+}
+
+TEST(LifecycleTest, TerminateWhileAnotherThreadInitializes) {
+    for (int round = 0; round < 500; ++round) {
+        KoThreadPool pool;
+        std::atomic<bool> start{false};
+        std::thread initializer([&] {
+            while (!start) {}
+            EXPECT_TRUE(pool.InitThreadPool(8));
+        });
+        std::thread terminator([&] {
+            while (!start) {}
+            for (int i = 0; i < 20; ++i) {
+                pool.TerminateGracefully();
+            }
+        });
+        start = true;
+        initializer.join();
+        terminator.join();
+    }
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Exceptions thrown by tasks
 

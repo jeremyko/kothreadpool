@@ -78,7 +78,7 @@ include(FetchContent)
 FetchContent_Declare(
   kothreadpool
   GIT_REPOSITORY https://github.com/jeremyko/kothreadpool.git
-  GIT_TAG        v1.1.0
+  GIT_TAG        v1.1.1
 )
 FetchContent_MakeAvailable(kothreadpool)
 
@@ -190,6 +190,8 @@ A worker thread cannot wait for itself, so a task must not stop the pool it is r
 - `TerminateGracefully()` and `TerminateImmediately()` throw `std::logic_error`.
 - If the pool is destroyed inside its own task, the program prints a message and aborts. This
   happens if the task owns the last `std::shared_ptr` to the object that contains the pool.
+- Do not stop the pool in the destructor of an object that a task captures. It usually runs on the
+  worker thread, and an exception thrown by a destructor aborts the program.
 
 Tell another thread to stop the pool instead, for example with a `std::promise`.
 
