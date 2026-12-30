@@ -29,8 +29,12 @@ jobs:
           - { name: Windows MSVC, os: windows-latest }
           - { name: Linux g++, os: ubuntu-latest, cxx: g++ }
           - { name: Linux clang++, os: ubuntu-latest, cxx: clang++ }
-          - { name: macOS, os: macos-latest }
         include:
+          # Apple Silicon runners are often not available, so only one job needs them.
+          - config: Debug
+            target: { name: macOS Intel, os: macos-26-intel }
+          - config: Release
+            target: { name: macOS Apple Silicon, os: macos-latest }
           - config: Debug
             target:
               name: Linux ASan + UBSan
